@@ -48,7 +48,7 @@ test('resolvePlatformInstallCommand switches between win32 and posix', () => {
 test('RunWorktrees normalizes temp root via realpathSync', () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'wb-wt-'));
   const wt = new RunWorktrees(tmp) as unknown as { root: string };
-  const expectedPrefix = fs.realpathSync(os.tmpdir());
+  const expectedPrefix = fs.realpathSync.native(os.tmpdir());
   assert.ok(wt.root.startsWith(expectedPrefix));
   fs.rmSync(tmp, { recursive: true, force: true });
 });

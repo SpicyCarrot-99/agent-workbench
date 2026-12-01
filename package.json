@@ -12,8 +12,8 @@
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm --filter @workbench/server test",
     "desktop": "pnpm build && node desktop/stage.mjs && electron .",
-    "package:win": "pnpm build && node desktop/stage.mjs && electron-builder --win --x64",
-    "package:mac": "pnpm build && node desktop/stage.mjs && electron-builder --mac --arm64 --x64"
+    "package:win": "pnpm build && node desktop/stage.mjs && electron-builder --win --x64 --publish never",
+    "package:mac": "pnpm build && node desktop/stage.mjs && electron-builder --mac --arm64 --x64 --publish never"
   },
   "devDependencies": {
     "electron": "45.5.0",

@@ -20,13 +20,17 @@ function gitError(label: string, result: Awaited<ReturnType<typeof runQuickComma
   return new Error(label + '：' + (result.stderr.trim() || 'Git 退出码 ' + result.code));
 }
 
+function realpath(target: string): string {
+  return fs.realpathSync.native(target);
+}
+
 export class RunWorktrees {
   private readonly root: string;
   private readonly patches: string;
 
   constructor(dataDir: string) {
     const workspace = crypto.createHash('sha256').update(path.resolve(dataDir)).digest('hex').slice(0, 16);
-    const baseTmp = fs.existsSync(os.tmpdir()) ? fs.realpathSync(os.tmpdir()) : os.tmpdir();
+    const baseTmp = fs.existsSync(os.tmpdir()) ? realpath(os.tmpdir()) : os.tmpdir();
     this.root = path.resolve(baseTmp, 'agent-workbench-worktrees', workspace);
     this.patches = path.resolve(dataDir, 'worktree-patches');
   }
@@ -37,8 +41,8 @@ export class RunWorktrees {
     const head = await this.git(projectPath, ['rev-parse', '--verify', 'HEAD^{commit}']);
     if (head.code !== 0) return undefined;
 
-    const repoRoot = fs.realpathSync(repo.stdout.trimEnd());
-    const relativeProjectPath = path.relative(repoRoot, fs.realpathSync(projectPath));
+    const repoRoot = realpath(repo.stdout.trimEnd());
+    const relativeProjectPath = path.relative(repoRoot, realpath(projectPath));
     return { repoRoot, baseCommit: head.stdout.trim(), relativeProjectPath, state: 'pending' };
   }
 
@@ -58,7 +62,7 @@ export class RunWorktrees {
     }
     this.verifyDirectory(dir);
     const localRoot = await this.git(dir, ['rev-parse', '--show-toplevel']);
-    if (localRoot.code !== 0 || path.relative(dir, fs.realpathSync(localRoot.stdout.trimEnd()))) {
+    if (localRoot.code !== 0 || path.relative(dir, realpath(localRoot.stdout.trimEnd()))) {
       throw new Error('临时 worktree 不可用，已保留现场');
     }
     // The temporary index captures tracked, staged, committed and new non-ignored files.
@@ -110,7 +114,7 @@ export class RunWorktrees {
 
   async apply(runId: string, worktree: RunWorktree): Promise<void> {
     const root = await this.git(worktree.repoRoot, ['rev-parse', '--show-toplevel']);
-    if (root.code !== 0 || path.relative(worktree.repoRoot, fs.realpathSync(root.stdout.trimEnd()))) {
+    if (root.code !== 0 || path.relative(worktree.repoRoot, realpath(root.stdout.trimEnd()))) {
       throw new Error('找不到启动子任务时的 Git 工作目录');
     }
     const patch = this.patchPath(runId);
@@ -138,8 +142,8 @@ export class RunWorktrees {
 
   private verifyDirectory(dir: string): void {
     if (!fs.existsSync(dir)) return;
-    const root = fs.realpathSync(this.root);
-    if (path.relative(path.join(root, path.basename(dir)), fs.realpathSync(dir)) || path.relative(this.root, root)) {
+    const root = realpath(this.root);
+    if (path.relative(path.join(root, path.basename(dir)), realpath(dir)) || path.relative(this.root, root)) {
       throw new Error('临时 worktree 路径已变更');
     }
   }
