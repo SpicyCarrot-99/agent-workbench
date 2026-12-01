@@ -1,0 +1,284 @@
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
+import type { ChangedFileStat } from '@workbench/shared';
+
+export interface ResolvedBinary {
+  command: string;
+  prefixArgs: string[];
+  invocationType: 'native_exe' | 'node_script' | 'cmd_shim';
+  rawPath: string;
+}
+
+export function resolveWindowsCli(cmdName: string, overridePath?: string): ResolvedBinary | null {
+  const candidates: string[] = [];
+  if (overridePath && overridePath.trim()) {
+    candidates.push(overridePath.trim());
+  }
+  const appData = process.env.APPDATA || '';
+  if (appData) {
+    candidates.push(path.join(appData, 'npm', `${cmdName}.cmd`));
+  }
+  const localAppData = process.env.LOCALAPPDATA || '';
+  if (localAppData) {
+    candidates.push(path.join(localAppData, cmdName, 'bin', `${cmdName}.exe`));
+  }
+
+  for (const p of candidates) {
+    if (fs.existsSync(p)) {
+      return unwrapCmdShim(p);
+    }
+  }
+
+  // Fallback to where.exe
+  const whereExe = findViaWhere(cmdName);
+  if (whereExe) {
+    return unwrapCmdShim(whereExe);
+  }
+  return null;
+}
+
+function findViaWhere(cmdName: string): string | null {
+  try {
+    const res = spawnSync('where.exe', [cmdName], {
+      encoding: 'utf8',
+      windowsHide: true
+    });
+    if (res.status === 0 && res.stdout) {
+      const lines = res.stdout.split(/\r?\n/).map((l: string) => l.trim()).filter(Boolean);
+      const cmdLine = lines.find((l: string) => l.toLowerCase().endsWith('.exe') || l.toLowerCase().endsWith('.cmd'));
+      return cmdLine || lines[0] || null;
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+function unwrapCmdShim(filePath: string): ResolvedBinary {
+  const lower = filePath.toLowerCase();
+  if (lower.endsWith('.exe')) {
+    return { command: filePath, prefixArgs: [], invocationType: 'native_exe', rawPath: filePath };
+  }
+  if (lower.endsWith('.js') || lower.endsWith('.mjs')) {
+    return { command: process.execPath, prefixArgs: [filePath], invocationType: 'node_script', rawPath: filePath };
+  }
+  if (lower.endsWith('.cmd')) {
+    try {
+      const content = fs.readFileSync(filePath, 'utf8');
+      const dp0 = path.dirname(filePath);
+      const exeMatch = content.match(/"%dp0%\\([^"]+\.exe)"/i);
+      if (exeMatch) {
+        const resolved = path.join(dp0, exeMatch[1]);
+        if (fs.existsSync(resolved)) {
+          return { command: resolved, prefixArgs: [], invocationType: 'native_exe', rawPath: resolved };
+        }
+      }
+      const jsMatch = content.match(/"%dp0%\\([^"]+\.(?:js|mjs))"/i);
+      if (jsMatch) {
+        const resolved = path.join(dp0, jsMatch[1]);
+        if (fs.existsSync(resolved)) {
+          return { command: process.execPath, prefixArgs: [resolved], invocationType: 'node_script', rawPath: resolved };
+        }
+      }
+    } catch {
+      // ignore parse failure
+    }
+  }
+  return { command: filePath, prefixArgs: [], invocationType: 'cmd_shim', rawPath: filePath };
+}
+
+export function killProcessTree(pid: number | undefined): void {
+  if (!pid) return;
+  try {
+    if (process.platform === 'win32') {
+      spawn('taskkill', ['/PID', String(pid), '/T', '/F'], {
+        shell: false,
+        windowsHide: true,
+        stdio: 'ignore'
+      });
+    } else {
+      process.kill(-pid, 'SIGKILL');
+    }
+  } catch {
+    // ignore
+  }
+}
+
+export interface SpawnLinesOptions {
+  command: string;
+  args: string[];
+  cwd: string;
+  stdinText?: string;
+  timeoutMs: number;
+  abortSignal: AbortSignal;
+  onStdoutLine: (line: string) => void;
+  onStderrLine: (line: string) => void;
+}
+
+export function spawnLineProcess(opts: SpawnLinesOptions): {
+  child: ChildProcess;
+  done: Promise<number>;
+} {
+  const child = spawn(opts.command, opts.args, {
+    cwd: opts.cwd,
+    shell: false,
+    windowsHide: true,
+    env: {
+      ...process.env,
+      LANG: 'C.UTF-8',
+      PYTHONUTF8: '1',
+      NO_COLOR: '1',
+      FORCE_COLOR: '0'
+    }
+  });
+
+  const outDec = new StringDecoder('utf8');
+  const errDec = new StringDecoder('utf8');
+  let outBuf = '';
+  let errBuf = '';
+
+  child.stdout?.on('data', (chunk: Buffer) => {
+    outBuf += outDec.write(chunk);
+    const lines = outBuf.split(/\r?\n/);
+    outBuf = lines.pop() ?? '';
+    for (const line of lines) {
+      if (line.trim()) opts.onStdoutLine(line);
+    }
+  });
+
+  child.stderr?.on('data', (chunk: Buffer) => {
+    errBuf += errDec.write(chunk);
+    const lines = errBuf.split(/\r?\n/);
+    errBuf = lines.pop() ?? '';
+    for (const line of lines) {
+      if (line.trim()) opts.onStderrLine(line);
+    }
+  });
+
+  if (opts.stdinText !== undefined) {
+    child.stdin?.write(opts.stdinText, 'utf8');
+  }
+  child.stdin?.end();
+
+  const onAbort = () => killProcessTree(child.pid);
+  opts.abortSignal.addEventListener('abort', onAbort, { once: true });
+
+  const timer = setTimeout(() => {
+    killProcessTree(child.pid);
+  }, opts.timeoutMs);
+
+  const done = new Promise<number>((resolve) => {
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      opts.abortSignal.removeEventListener('abort', onAbort);
+      const tailOut = outBuf + outDec.end();
+      if (tailOut.trim()) opts.onStdoutLine(tailOut);
+      const tailErr = errBuf + errDec.end();
+      if (tailErr.trim()) opts.onStderrLine(tailErr);
+      resolve(code ?? 0);
+    });
+    child.on('error', () => {
+      clearTimeout(timer);
+      opts.abortSignal.removeEventListener('abort', onAbort);
+      resolve(1);
+    });
+  });
+
+  return { child, done };
+}
+
+export async function runQuickCommand(command: string, args: string[], cwd?: string, timeoutMs = 6000): Promise<{ code: number; stdout: string; stderr: string }> {
+  return new Promise((resolve) => {
+    const child = spawn(command, args, {
+      cwd,
+      shell: false,
+      windowsHide: true,
+      env: { ...process.env, LANG: 'C.UTF-8', NO_COLOR: '1', FORCE_COLOR: '0' }
+    });
+    let stdout = '';
+    let stderr = '';
+    const timer = setTimeout(() => {
+      killProcessTree(child.pid);
+      resolve({ code: 124, stdout, stderr });
+    }, timeoutMs);
+    child.stdout?.on('data', (d) => (stdout += d.toString('utf8')));
+    child.stderr?.on('data', (d) => (stderr += d.toString('utf8')));
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      resolve({ code: code ?? 1, stdout, stderr });
+    });
+    child.on('error', () => {
+      clearTimeout(timer);
+      resolve({ code: 1, stdout, stderr });
+    });
+  });
+}
+
+export async function getGitBranch(cwd: string): Promise<string | undefined> {
+  if (!cwd || !fs.existsSync(cwd)) return undefined;
+  const res = await runQuickCommand('git', ['rev-parse', '--abbrev-ref', 'HEAD'], cwd, 3000);
+  if (res.code === 0) {
+    const b = res.stdout.trim();
+    return b || undefined;
+  }
+  return undefined;
+}
+
+export async function captureGitStatusMap(cwd: string): Promise<Map<string, string>> {
+  const map = new Map<string, string>();
+  if (!cwd || !fs.existsSync(cwd)) return map;
+  const res = await runQuickCommand('git', ['status', '--porcelain'], cwd, 4000);
+  if (res.code !== 0) return map;
+  for (const line of res.stdout.split(/\r?\n/)) {
+    if (line.length < 4) continue;
+    const status = line.slice(0, 2);
+    const file = line.slice(3).trim();
+    if (file) map.set(file, status);
+  }
+  return map;
+}
+
+export async function collectChangedFiles(cwd: string, before: Map<string, string>): Promise<ChangedFileStat[]> {
+  if (!cwd || !fs.existsSync(cwd)) return [];
+  const after = await captureGitStatusMap(cwd);
+  const changedPaths = new Set<string>();
+  for (const [f, st] of after) {
+    if (!before.has(f) || before.get(f) !== st) {
+      changedPaths.add(f);
+    }
+  }
+  if (changedPaths.size === 0) return [];
+
+  const numstat = await runQuickCommand('git', ['diff', '--numstat'], cwd, 4000);
+  const statsMap = new Map<string, { additions: number; deletions: number }>();
+  if (numstat.code === 0) {
+    for (const line of numstat.stdout.split(/\r?\n/)) {
+      const parts = line.split('\t');
+      if (parts.length >= 3) {
+        const add = Number.parseInt(parts[0], 10) || 0;
+        const del = Number.parseInt(parts[1], 10) || 0;
+        statsMap.set(parts[2].trim(), { additions: add, deletions: del });
+      }
+    }
+  }
+
+  return Array.from(changedPaths).map((p) => ({
+    path: p,
+    additions: statsMap.get(p)?.additions ?? 0,
+    deletions: statsMap.get(p)?.deletions ?? 0
+  }));
+}
+
+export async function readGitDiffForFile(cwd: string, filePath: string): Promise<string> {
+  if (!cwd || !fs.existsSync(cwd)) return '';
+  const res = await runQuickCommand('git', ['diff', '--', filePath], cwd, 4000);
+  if (res.code === 0 && res.stdout.trim()) return res.stdout;
+  const untracked = path.join(cwd, filePath);
+  if (fs.existsSync(untracked) && fs.statSync(untracked).isFile()) {
+    const content = fs.readFileSync(untracked, 'utf8').slice(0, 12000);
+    return `--- /dev/null\n+++ b/${filePath}\n@@ -0,0 +1 @@\n` + content.split(/\r?\n/).map((l) => `+${l}`).join('\n');
+  }
+  return '';
+}

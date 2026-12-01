@@ -1,0 +1,330 @@
+import React, { useEffect, useRef, useState } from 'react';
+import Mention from '@tiptap/extension-mention';
+import Placeholder from '@tiptap/extension-placeholder';
+import { EditorContent, useEditor } from '@tiptap/react';
+import StarterKit from '@tiptap/starter-kit';
+import { ArrowUp, Paperclip, Square, X } from 'lucide-react';
+import type { AttachmentRef, CliEngineId, MentionRef, Role } from '@workbench/shared';
+import { apiFetch } from '../../lib/api.js';
+import { useWorkbenchStore } from '../../stores/workbenchStore.js';
+import { RoleAvatarSvg } from '../RoleAvatarSvg.js';
+
+export const ChatComposer: React.FC = () => {
+  const { roles, adapters, activeSession, activeTurn, tokensPerSec, sendMessage, cancelActiveTurn } = useWorkbenchStore();
+  const [attachments, setAttachments] = useState<AttachmentRef[]>([]);
+  const [pastedBlocks, setPastedBlocks] = useState<Array<{ id: string; lines: number; text: string }>>([]);
+  const [mentionQuery, setMentionQuery] = useState<string | null>(null);
+  const [mentionIndex, setMentionIndex] = useState(0);
+  const [mentionCmd, setMentionCmd] = useState<((attrs: { id: string; label: string }) => void) | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const rolesRef = useRef<Role[]>(roles);
+  rolesRef.current = roles;
+
+  const filteredRoles = mentionQuery === null
+    ? []
+    : roles.filter((r) => r.name.toLowerCase().includes(mentionQuery.toLowerCase()));
+
+  const mentionOpenRef = useRef(false);
+  const filteredRolesRef = useRef<Role[]>([]);
+  const mentionIndexRef = useRef(0);
+  const mentionCmdRef = useRef<((attrs: { id: string; label: string }) => void) | null>(null);
+  const handleSendRef = useRef<() => Promise<void>>(async () => {});
+
+  mentionOpenRef.current = mentionQuery !== null && filteredRoles.length > 0;
+  filteredRolesRef.current = filteredRoles;
+  mentionIndexRef.current = mentionIndex;
+  mentionCmdRef.current = mentionCmd;
+
+  const editor = useEditor({
+    extensions: [
+      StarterKit.configure({
+        heading: false,
+        bulletList: false,
+        orderedList: false,
+        blockquote: false,
+        codeBlock: false,
+        horizontalRule: false
+      }),
+      Placeholder.configure({
+        placeholder: '输入指令，按 @ 调度职位（如 @点子王 出方案，@后端大师 写接口，@审查官 把关）...'
+      }),
+      Mention.configure({
+        HTMLAttributes: { class: 'mention-chip' },
+        renderText({ node }) {
+          return `@${node.attrs.label ?? node.attrs.id}`;
+        },
+        suggestion: {
+          char: '@',
+          items: ({ query }) =>
+            rolesRef.current.filter((r) => r.name.toLowerCase().includes(query.toLowerCase())),
+          render: () => ({
+            onStart: (props) => {
+              setMentionQuery(props.query);
+              setMentionIndex(0);
+              setMentionCmd(() => (attrs: { id: string; label: string }) => props.command(attrs));
+            },
+            onUpdate: (props) => {
+              setMentionQuery(props.query);
+              setMentionIndex(0);
+              setMentionCmd(() => (attrs: { id: string; label: string }) => props.command(attrs));
+            },
+            onKeyDown: (props) => {
+              if (props.event.key === 'ArrowDown') {
+                setMentionIndex((i) => i + 1);
+                return true;
+              }
+              if (props.event.key === 'ArrowUp') {
+                setMentionIndex((i) => Math.max(0, i - 1));
+                return true;
+              }
+              if (props.event.key === 'Enter' || props.event.key === 'Tab') {
+                const list = filteredRolesRef.current;
+                if (list.length > 0) {
+                  const picked = list[mentionIndexRef.current] || list[0];
+                  mentionCmdRef.current?.({ id: picked.id, label: picked.name });
+                  return true;
+                }
+              }
+              if (props.event.key === 'Escape') {
+                setMentionQuery(null);
+                return true;
+              }
+              return false;
+            },
+            onExit: () => {
+              setMentionQuery(null);
+              setMentionCmd(null);
+            }
+          })
+        }
+      })
+    ],
+    editorProps: {
+      attributes: {
+        class: 'min-h-[48px] max-h-[180px] overflow-y-auto px-3.5 py-2.5 text-sm text-zinc-800 outline-none'
+      },
+      handlePaste: (_view, event) => {
+        const items = event.clipboardData?.items;
+        if (items) {
+          for (const item of items) {
+            if (item.type.startsWith('image/')) {
+              const file = item.getAsFile();
+              if (file) void uploadFile(file);
+              return true;
+            }
+          }
+        }
+        const text = event.clipboardData?.getData('text/plain') || '';
+        const lines = text.split(/\r?\n/);
+        if (lines.length > 15) {
+          event.preventDefault();
+          setPastedBlocks((prev) => [
+            ...prev,
+            { id: `paste-${Date.now()}`, lines: lines.length, text }
+          ]);
+          return true;
+        }
+        return false;
+      },
+      handleKeyDown: (_view, event) => {
+        if (event.key === 'Enter' && !event.shiftKey && !mentionOpenRef.current) {
+          event.preventDefault();
+          void handleSendRef.current();
+          return true;
+        }
+        return false;
+      }
+    }
+  });
+
+  useEffect(() => {
+    if (filteredRoles.length > 0 && mentionIndex >= filteredRoles.length) {
+      setMentionIndex(0);
+    }
+  }, [filteredRoles.length, mentionIndex]);
+
+  const uploadFile = async (file: File) => {
+    const form = new FormData();
+    form.append('file', file);
+    form.append('sessionId', activeSession?.id || 'common');
+    const res = await apiFetch<{ attachment: AttachmentRef }>('/api/attachments', {
+      method: 'POST',
+      body: form
+    });
+    const previewUrl = file.type.startsWith('image/') ? URL.createObjectURL(file) : undefined;
+    setAttachments((prev) => [...prev, { ...res.attachment, previewUrl }]);
+  };
+
+  const handleSend = async () => {
+    if (!editor || activeTurn) return;
+    const rawText = editor.getText().trim();
+    const extraPaste = pastedBlocks.map((b) => b.text).join('\n\n');
+    const content = [rawText, extraPaste].filter(Boolean).join('\n\n');
+    if (!content && attachments.length === 0) return;
+
+    const mentions: MentionRef[] = [];
+    editor.state.doc.descendants((node, pos) => {
+      if (node.type.name === 'mention') {
+        mentions.push({
+          roleId: node.attrs.id,
+          roleName: node.attrs.label,
+          startOffset: Math.max(0, pos - 1),
+          endOffset: pos + String(node.attrs.label || '').length
+        });
+      }
+    });
+
+    editor.commands.clearContent();
+    setPastedBlocks([]);
+    const sentAtts = attachments;
+    setAttachments([]);
+
+    await sendMessage({ content, mentions, attachments: sentAtts });
+  };
+  handleSendRef.current = handleSend;
+
+  const handleModelChange = async (engineId: CliEngineId, model: string) => {
+    if (!activeSession) return;
+    const res = await apiFetch(`/api/sessions/${activeSession.id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ primaryCliEngine: engineId, primaryModel: model })
+    });
+    useWorkbenchStore.setState({ activeSession: res.session });
+  };
+
+  const handleApprovalToggle = async () => {
+    if (!activeSession) return;
+    const next = activeSession.approvalMode === 'standard' ? 'bypass' : 'standard';
+    const res = await apiFetch(`/api/sessions/${activeSession.id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ approvalMode: next })
+    });
+    useWorkbenchStore.setState({ activeSession: res.session });
+  };
+
+  return (
+    <div className="relative mx-auto w-full max-w-3xl px-4 pb-3">
+      {/* @Role Popup */}
+      {mentionQuery !== null && filteredRoles.length > 0 && (
+        <div className="absolute right-4 bottom-full left-4 z-30 mb-2 max-h-72 overflow-y-auto rounded-2xl border border-zinc-200 bg-white p-1.5 shadow-xl">
+          {filteredRoles.map((r, idx) => (
+            <button
+              key={r.id}
+              onClick={() => mentionCmd?.({ id: r.id, label: r.name })}
+              className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs ${
+                idx === mentionIndex ? 'bg-zinc-100' : 'hover:bg-zinc-50'
+              }`}
+            >
+              <RoleAvatarSvg avatar={r.avatar} size={24} />
+              <span className="font-medium text-zinc-900">{r.name}</span>
+              <span className="text-zinc-400">{r.model} · {r.cliEngine}</span>
+            </button>
+          ))}
+        </div>
+      )}
+
+      {/* Input Box */}
+      <div className="rounded-2xl border border-zinc-200 bg-white shadow-xs focus-within:border-zinc-300">
+        {/* Attachments & Long Paste Chips */}
+        {(attachments.length > 0 || pastedBlocks.length > 0) && (
+          <div className="flex flex-wrap gap-2 px-3.5 pt-2.5">
+            {attachments.map((a) => (
+              <div key={a.id} className="relative flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-zinc-50 px-2 py-1 text-[11px]">
+                {a.previewUrl && <img src={a.previewUrl} alt={a.name} className="h-6 w-6 rounded object-cover" />}
+                <span className="max-w-[120px] truncate text-zinc-700">{a.name}</span>
+                <button onClick={() => setAttachments((p) => p.filter((x) => x.id !== a.id))} className="text-zinc-400 hover:text-zinc-700">
+                  <X className="h-3 w-3" />
+                </button>
+              </div>
+            ))}
+            {pastedBlocks.map((b) => (
+              <div key={b.id} className="flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1 text-[11px] text-blue-700">
+                <span>粘贴文本 · {b.lines} 行</span>
+                <button onClick={() => setPastedBlocks((p) => p.filter((x) => x.id !== b.id))} className="hover:text-blue-900">
+                  <X className="h-3 w-3" />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+
+        <EditorContent editor={editor} />
+
+        <div className="flex items-center justify-between px-3 pb-2.5">
+          <div className="flex items-center gap-1">
+            <input
+              ref={fileInputRef}
+              type="file"
+              className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) void uploadFile(f);
+                e.target.value = '';
+              }}
+            />
+            <button
+              onClick={() => fileInputRef.current?.click()}
+              className="rounded-lg p-1.5 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700"
+              title="添加文件或图片"
+            >
+              <Paperclip className="h-4 w-4" />
+            </button>
+          </div>
+
+          {activeTurn ? (
+            <button
+              onClick={() => void cancelActiveTurn()}
+              className="flex h-8 w-8 items-center justify-center rounded-full bg-zinc-900 text-white hover:bg-zinc-700"
+              title="中止当前任务"
+            >
+              <Square className="h-3.5 w-3.5 fill-current" />
+            </button>
+          ) : (
+            <button
+              onClick={() => void handleSend()}
+              className="flex h-8 w-8 items-center justify-center rounded-full bg-zinc-900 text-white hover:bg-zinc-700"
+              title="发送 (Enter)"
+            >
+              <ArrowUp className="h-4 w-4" />
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Bottom Status Bar */}
+      <div className="mt-2 flex items-center justify-between px-1 text-[11px] text-zinc-400">
+        <div>{tokensPerSec > 0 ? `${tokensPerSec} Token/s` : '就绪'}</div>
+        {activeSession && (
+          <div className="flex items-center gap-3">
+            <select
+              value={`${activeSession.primaryCliEngine}::${activeSession.primaryModel}`}
+              onChange={(e) => {
+                const [eng, mod] = e.target.value.split('::');
+                void handleModelChange(eng as CliEngineId, mod);
+              }}
+              className="bg-transparent text-zinc-500 outline-none hover:text-zinc-800"
+            >
+              {adapters.filter((a) => a.enabled).map((a) =>
+                a.availableModels.map((m) => (
+                  <option key={`${a.engineId}::${m.id}`} value={`${a.engineId}::${m.id}`}>
+                    {m.label} · {a.displayName}
+                  </option>
+                ))
+              )}
+            </select>
+
+            <button
+              onClick={() => void handleApprovalToggle()}
+              className={`rounded px-1.5 py-0.5 ${
+                activeSession.approvalMode === 'bypass' ? 'bg-amber-50 text-amber-600' : 'text-zinc-500 hover:bg-zinc-100'
+              }`}
+            >
+              {activeSession.approvalMode === 'bypass' ? '跳过权限确认' : '常规确认'}
+            </button>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};

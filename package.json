@@ -1,0 +1,15 @@
+{
+  "name": "agent-workbench",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "pnpm --parallel --filter @workbench/server --filter @workbench/web dev",
+    "build": "pnpm -r build",
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm --filter @workbench/server test"
+  },
+  "devDependencies": {
+    "typescript": "^5.8.2"
+  }
+}
