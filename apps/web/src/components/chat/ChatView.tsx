@@ -1,9 +1,11 @@
 import React from 'react';
-import { PanelLeftOpen, PanelRight, Plus, Terminal } from 'lucide-react';
+import { Download, PanelLeftOpen, PanelRight, Plus, Terminal } from 'lucide-react';
 import { apiFetch } from '../../lib/api.js';
+import { downloadSessionMarkdown } from '../../lib/exportSession.js';
 import { useWorkbenchStore } from '../../stores/workbenchStore.js';
 import { AgentRunCard } from './AgentRunCard.js';
 import { ChatComposer } from './ChatComposer.js';
+import { MarkdownContent } from './MarkdownContent.js';
 import { Inspector } from '../inspector/Inspector.js';
 
 function pathBasename(p?: string) {
@@ -104,6 +106,14 @@ export const ChatView: React.FC = () => {
               ))}
             </select>
             <button
+              onClick={() => downloadSessionMarkdown(activeSession, messages, runs, handoffs)}
+              title="导出为 Markdown"
+              aria-label="导出为 Markdown"
+              className="rounded-lg p-1.5 text-[#57534E] transition hover:bg-[#EFECE6] hover:text-[#1C1917]"
+            >
+              <Download className="h-4 w-4" />
+            </button>
+            <button
               onClick={() => setInspectorOpen(!inspectorOpen)}
               title={inspectorOpen ? '收起右侧检查器' : '展开右侧检查器'}
               aria-label="任务环境"
@@ -158,9 +168,7 @@ export const ChatView: React.FC = () => {
                   </div>
 
                   {m.content && (
-                    <div className="whitespace-pre-wrap break-words text-[14.5px] leading-7 text-[#1C1917]">
-                      {m.content}
-                    </div>
+                    <MarkdownContent content={m.content} className="text-[14.5px]" />
                   )}
 
                   {turnHandoffs.length > 0 && (

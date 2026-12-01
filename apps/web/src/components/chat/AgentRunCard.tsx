@@ -4,6 +4,7 @@ import type { AgentRun, CliEngineId } from '@workbench/shared';
 import { apiFetch } from '../../lib/api.js';
 import { useWorkbenchStore } from '../../stores/workbenchStore.js';
 import { RoleAvatarSvg } from '../RoleAvatarSvg.js';
+import { MarkdownContent } from './MarkdownContent.js';
 
 export const AgentRunCard: React.FC<{ run: AgentRun }> = ({ run }) => {
   const { roles, adapters, runLogs, setEditingRoleId, setDiffTarget } = useWorkbenchStore();
@@ -141,11 +142,11 @@ export const AgentRunCard: React.FC<{ run: AgentRun }> = ({ run }) => {
 
       {/* Final Summary */}
       {(run.finalSummary || run.errorMessage) && (
-        <div className="border-t border-[#EFECE6] bg-[#FAF9F6] px-3.5 py-2.5 text-xs leading-relaxed whitespace-pre-wrap text-[#44403C]">
+        <div className="border-t border-[#EFECE6] bg-[#FAF9F6] px-3.5 py-2.5 text-xs leading-relaxed text-[#44403C]">
           {run.errorMessage ? (
-            <span className="text-rose-600">{run.errorMessage}</span>
+            <span className="whitespace-pre-wrap text-rose-600">{run.errorMessage}</span>
           ) : (
-            run.finalSummary
+            <MarkdownContent content={run.finalSummary} />
           )}
         </div>
       )}

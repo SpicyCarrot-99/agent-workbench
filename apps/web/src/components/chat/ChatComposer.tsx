@@ -6,17 +6,45 @@ import StarterKit from '@tiptap/starter-kit';
 import { Paperclip, SendHorizontal, Square, X } from 'lucide-react';
 import type { AttachmentRef, CliEngineId, MentionRef, Role } from '@workbench/shared';
 import { apiFetch } from '../../lib/api.js';
+import { downloadSessionMarkdown } from '../../lib/exportSession.js';
 import { useWorkbenchStore } from '../../stores/workbenchStore.js';
 import { formatModelOptionLabel, resolveModelOptions } from '../ModelSelector.js';
 import { RoleAvatarSvg } from '../RoleAvatarSvg.js';
 
+interface SlashCommandDef {
+  name: string;
+  desc: string;
+}
+
+const SLASH_COMMANDS: SlashCommandDef[] = [
+  { name: '/compact', desc: '压缩当前会话上下文' },
+  { name: '/new', desc: '新建任务会话' },
+  { name: '/export', desc: '导出当前会话为 Markdown' },
+  { name: '/clear-role', desc: '切回通用主控' }
+];
+
 export const ChatComposer: React.FC = () => {
-  const { roles, adapters, activeSession, activeTurn, tokensPerSec, sendMessage, cancelActiveTurn } = useWorkbenchStore();
+  const {
+    roles,
+    adapters,
+    activeSession,
+    messages,
+    runs,
+    handoffs,
+    activeTurn,
+    tokensPerSec,
+    sendMessage,
+    cancelActiveTurn,
+    compactSession,
+    createNewSession
+  } = useWorkbenchStore();
   const [attachments, setAttachments] = useState<AttachmentRef[]>([]);
   const [pastedBlocks, setPastedBlocks] = useState<Array<{ id: string; lines: number; text: string }>>([]);
   const [mentionQuery, setMentionQuery] = useState<string | null>(null);
   const [mentionIndex, setMentionIndex] = useState(0);
   const [mentionCmd, setMentionCmd] = useState<((attrs: { id: string; label: string }) => void) | null>(null);
+  const [slashQuery, setSlashQuery] = useState<string | null>(null);
+  const [slashIndex, setSlashIndex] = useState(0);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const rolesRef = useRef<Role[]>(roles);
@@ -26,15 +54,26 @@ export const ChatComposer: React.FC = () => {
     ? []
     : roles.filter((r) => r.name.toLowerCase().includes(mentionQuery.toLowerCase()));
 
+  const filteredSlash = slashQuery === null || mentionQuery !== null
+    ? []
+    : SLASH_COMMANDS.filter((c) => c.name.startsWith(slashQuery.toLowerCase()));
+
   const mentionOpenRef = useRef(false);
+  const slashOpenRef = useRef(false);
   const filteredRolesRef = useRef<Role[]>([]);
+  const filteredSlashRef = useRef<SlashCommandDef[]>([]);
   const mentionIndexRef = useRef(0);
+  const slashIndexRef = useRef(0);
   const mentionCmdRef = useRef<((attrs: { id: string; label: string }) => void) | null>(null);
   const handleSendRef = useRef<() => Promise<void>>(async () => {});
+  const runSlashRef = useRef<(cmd: SlashCommandDef) => Promise<void>>(async () => {});
 
   mentionOpenRef.current = mentionQuery !== null && filteredRoles.length > 0;
+  slashOpenRef.current = slashQuery !== null && filteredSlash.length > 0 && !mentionOpenRef.current;
   filteredRolesRef.current = filteredRoles;
+  filteredSlashRef.current = filteredSlash;
   mentionIndexRef.current = mentionIndex;
+  slashIndexRef.current = slashIndex;
   mentionCmdRef.current = mentionCmd;
 
   const editor = useEditor({
@@ -129,12 +168,45 @@ export const ChatComposer: React.FC = () => {
         return false;
       },
       handleKeyDown: (_view, event) => {
+        if (event.isComposing || event.keyCode === 229) return false;
+        if (slashOpenRef.current) {
+          if (event.key === 'ArrowDown') {
+            event.preventDefault();
+            setSlashIndex((i) => (i + 1) % filteredSlashRef.current.length);
+            return true;
+          }
+          if (event.key === 'ArrowUp') {
+            event.preventDefault();
+            setSlashIndex((i) => (i - 1 + filteredSlashRef.current.length) % filteredSlashRef.current.length);
+            return true;
+          }
+          if (event.key === 'Enter' || event.key === 'Tab') {
+            event.preventDefault();
+            const picked = filteredSlashRef.current[slashIndexRef.current] || filteredSlashRef.current[0];
+            if (picked) void runSlashRef.current(picked);
+            return true;
+          }
+          if (event.key === 'Escape') {
+            event.preventDefault();
+            setSlashQuery(null);
+            return true;
+          }
+        }
         if (event.key === 'Enter' && !event.shiftKey && !mentionOpenRef.current) {
           event.preventDefault();
           void handleSendRef.current();
           return true;
         }
         return false;
+      }
+    },
+    onUpdate: ({ editor: ed }) => {
+      const text = ed.getText().trim();
+      if (text.startsWith('/') && !text.includes(' ') && !text.includes('\n')) {
+        setSlashQuery(text);
+        setSlashIndex(0);
+      } else {
+        setSlashQuery(null);
       }
     }
   });
@@ -164,6 +236,14 @@ export const ChatComposer: React.FC = () => {
     const content = [rawText, extraPaste].filter(Boolean).join('\n\n');
     if (!content && attachments.length === 0) return;
 
+    if (attachments.length === 0 && pastedBlocks.length === 0) {
+      const matchedSlash = SLASH_COMMANDS.find((c) => c.name === rawText.toLowerCase());
+      if (matchedSlash) {
+        await runSlashCommand(matchedSlash);
+        return;
+      }
+    }
+
     const mentions: MentionRef[] = [];
     editor.state.doc.descendants((node, pos) => {
       if (node.type.name === 'mention') {
@@ -184,6 +264,26 @@ export const ChatComposer: React.FC = () => {
     await sendMessage({ content, mentions, attachments: sentAtts });
   };
   handleSendRef.current = handleSend;
+
+  const runSlashCommand = async (cmd: SlashCommandDef) => {
+    editor?.commands.clearContent();
+    setSlashQuery(null);
+    if (cmd.name === '/compact') {
+      if (activeTurn) return;
+      await compactSession();
+    } else if (cmd.name === '/new') {
+      await createNewSession();
+    } else if (cmd.name === '/export' && activeSession) {
+      downloadSessionMarkdown(activeSession, messages, runs, handoffs);
+    } else if (cmd.name === '/clear-role' && activeSession) {
+      const res = await apiFetch(`/api/sessions/${activeSession.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ primaryRoleId: null })
+      });
+      useWorkbenchStore.setState({ activeSession: res.session });
+    }
+  };
+  runSlashRef.current = runSlashCommand;
 
   const handleModelChange = async (engineId: CliEngineId, model: string) => {
     if (!activeSession) return;
@@ -208,6 +308,25 @@ export const ChatComposer: React.FC = () => {
 
   return (
     <div className="relative mx-auto w-full max-w-[780px] shrink-0 px-4 pt-1 pb-4 sm:px-6">
+      {/* Slash Command Popup */}
+      {slashQuery !== null && filteredSlash.length > 0 && mentionQuery === null && (
+        <div className="absolute bottom-full left-4 z-30 mb-2 w-[min(22rem,calc(100%_-_2rem))] overflow-hidden rounded-xl border border-[#E7E5E0] bg-white p-1.5 shadow-xl sm:left-6">
+          {filteredSlash.map((cmd, idx) => (
+            <button
+              key={cmd.name}
+              type="button"
+              onClick={() => void runSlashCommand(cmd)}
+              className={`flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-xs transition ${
+                idx === slashIndex ? 'bg-[#EFF6FF] text-[#1D4ED8]' : 'hover:bg-[#FAF9F6]'
+              }`}
+            >
+              <span className="font-mono font-medium text-[#1C1917]">{cmd.name}</span>
+              <span className="text-[#78716C]">{cmd.desc}</span>
+            </button>
+          ))}
+        </div>
+      )}
+
       {/* @Role Popup */}
       {mentionQuery !== null && filteredRoles.length > 0 && (
         <div className="absolute bottom-full left-4 z-30 mb-2 max-h-72 w-[min(25rem,calc(100%_-_2rem))] overflow-y-auto rounded-xl border border-[#E7E5E0] bg-white p-1.5 shadow-xl sm:left-6">

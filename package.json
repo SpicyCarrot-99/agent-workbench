@@ -1,7 +1,9 @@
 {
   "name": "agent-workbench",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
+  "description": "Local Multi-CLI Coding Agent Orchestration Workbench",
+  "author": "SpicyCarrot-99",
   "type": "module",
   "main": "desktop/main.cjs",
   "scripts": {
@@ -10,7 +12,8 @@
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm --filter @workbench/server test",
     "desktop": "pnpm build && node desktop/stage.mjs && electron .",
-    "package:win": "pnpm build && node desktop/stage.mjs && electron-builder --win portable --x64"
+    "package:win": "pnpm build && node desktop/stage.mjs && electron-builder --win --x64",
+    "package:mac": "pnpm build && node desktop/stage.mjs && electron-builder --mac --arm64 --x64"
   },
   "devDependencies": {
     "electron": "45.5.0",

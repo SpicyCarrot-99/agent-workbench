@@ -48,6 +48,7 @@ export class CodexAdapter implements CliAdapter {
       const child = spawn(bin.command, [...bin.prefixArgs, 'app-server', '--stdio'], {
         shell: false,
         windowsHide: true,
+        detached: process.platform !== 'win32',
         env: { ...process.env, LANG: 'C.UTF-8', NO_COLOR: '1' }
       });
       let out = '';

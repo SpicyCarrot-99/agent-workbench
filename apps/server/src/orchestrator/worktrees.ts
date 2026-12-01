@@ -26,7 +26,8 @@ export class RunWorktrees {
 
   constructor(dataDir: string) {
     const workspace = crypto.createHash('sha256').update(path.resolve(dataDir)).digest('hex').slice(0, 16);
-    this.root = path.resolve(os.tmpdir(), 'agent-workbench-worktrees', workspace);
+    const baseTmp = fs.existsSync(os.tmpdir()) ? fs.realpathSync(os.tmpdir()) : os.tmpdir();
+    this.root = path.resolve(baseTmp, 'agent-workbench-worktrees', workspace);
     this.patches = path.resolve(dataDir, 'worktree-patches');
   }
 

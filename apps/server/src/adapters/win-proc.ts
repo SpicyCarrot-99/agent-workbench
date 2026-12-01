@@ -1,5 +1,6 @@
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import type { ChangedFileStat } from '@workbench/shared';
@@ -11,7 +12,71 @@ export interface ResolvedBinary {
   rawPath: string;
 }
 
+export function mergeCrossPlatformPath(
+  currentPath: string | undefined,
+  homeDir = os.homedir(),
+  platform: NodeJS.Platform = process.platform
+): string {
+  const sep = platform === 'win32' ? ';' : ':';
+  const existing = (currentPath || '').split(sep).map((s) => s.trim()).filter(Boolean);
+  if (platform === 'win32') return existing.join(sep);
+
+  const extra = [
+    '/opt/homebrew/bin',
+    '/opt/homebrew/sbin',
+    '/usr/local/bin',
+    path.join(homeDir, '.local', 'bin'),
+    path.join(homeDir, '.npm-global', 'bin'),
+    path.join(homeDir, '.volta', 'bin'),
+    path.join(homeDir, '.cargo', 'bin')
+  ];
+
+  const nvmDir = path.join(homeDir, '.nvm', 'versions', 'node');
+  if (fs.existsSync(nvmDir)) {
+    try {
+      const versions = fs
+        .readdirSync(nvmDir)
+        .sort()
+        .reverse()
+        .map((v) => path.join(nvmDir, v, 'bin'));
+      extra.push(...versions);
+    } catch {
+      // ignore
+    }
+  }
+
+  const seen = new Set(existing);
+  for (const dir of extra) {
+    if (!seen.has(dir) && fs.existsSync(dir)) {
+      existing.push(dir);
+      seen.add(dir);
+    }
+  }
+  return existing.join(sep);
+}
+
+export function ensureCrossPlatformPath(): string {
+  const merged = mergeCrossPlatformPath(process.env.PATH);
+  process.env.PATH = merged;
+  return merged;
+}
+
+ensureCrossPlatformPath();
+
 export function resolveWindowsCli(cmdName: string, overridePath?: string): ResolvedBinary | null {
+  if (process.platform !== 'win32') {
+    ensureCrossPlatformPath();
+    if (overridePath && overridePath.trim() && fs.existsSync(overridePath.trim())) {
+      return unwrapCmdShim(overridePath.trim());
+    }
+    const whichRes = spawnSync('which', [cmdName], { encoding: 'utf8' });
+    if (whichRes.status === 0 && whichRes.stdout) {
+      const hit = whichRes.stdout.split(/\r?\n/).map((l) => l.trim()).find(Boolean);
+      if (hit && fs.existsSync(hit)) return unwrapCmdShim(hit);
+    }
+    return null;
+  }
+
   const candidates: string[] = [];
   if (overridePath && overridePath.trim()) {
     candidates.push(overridePath.trim());
@@ -89,6 +154,8 @@ function unwrapCmdShim(filePath: string): ResolvedBinary {
   return { command: filePath, prefixArgs: [], invocationType: 'cmd_shim', rawPath: filePath };
 }
 
+export const resolveCli = resolveWindowsCli;
+
 export function killProcessTree(pid: number | undefined): void {
   if (!pid) return;
   try {
@@ -99,7 +166,13 @@ export function killProcessTree(pid: number | undefined): void {
         stdio: 'ignore'
       });
     } else {
-      process.kill(-pid, 'SIGKILL');
+      try {
+        process.kill(-pid, 'SIGKILL');
+      } catch (err: any) {
+        if (err?.code === 'ESRCH') {
+          process.kill(pid, 'SIGKILL');
+        }
+      }
     }
   } catch {
     // ignore

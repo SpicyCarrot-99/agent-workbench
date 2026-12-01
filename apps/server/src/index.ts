@@ -13,7 +13,7 @@ import { CodexAdapter } from './adapters/codex.js';
 import { GeminiAdapter } from './adapters/gemini.js';
 import { MockAdapter } from './adapters/mock.js';
 import type { CliAdapter } from './adapters/types.js';
-import { getGitBranch, readGitDiffForFile, resolveWindowsCli, runQuickCommand } from './adapters/win-proc.js';
+import { ensureCrossPlatformPath, getGitBranch, readGitDiffForFile, resolveWindowsCli, runQuickCommand } from './adapters/win-proc.js';
 import { mergeAdapterModels, WorkbenchRepo } from './db/repo.js';
 import { initDatabase } from './db/sqlite.js';
 import { SecurityManager } from './middleware/security.js';
@@ -21,6 +21,14 @@ import { compactSessionContext } from './orchestrator/compact.js';
 import { OrchestratorEngine } from './orchestrator/engine.js';
 import { EventBus } from './orchestrator/event-bus.js';
 import { Automations } from './orchestrator/automations.js';
+
+export function resolvePlatformInstallCommand(platform: NodeJS.Platform = process.platform): string {
+  return platform === 'win32' ? 'npm.cmd' : 'npm';
+}
+
+export function formatPosixShellArgs(parts: string[]): string {
+  return parts.map((p) => `'${String(p).replace(/'/g, `'\\''`)}'`).join(' ');
+}
 
 export function createWorkbenchApp(options?: {
   dataDir?: string;
@@ -185,7 +193,11 @@ export function createWorkbenchApp(options?: {
   });
 
   app.post('/api/sessions/:id/compact', async (c) => {
-    const sess = repo.getSession(c.req.param('id'));
+    const sessionId = c.req.param('id');
+    if (engine.isSessionLocked(sessionId)) {
+      return c.json({ error: '当前任务执行中，完成后可压缩上下文' }, 409);
+    }
+    const sess = repo.getSession(sessionId);
     if (!sess) return c.json({ error: 'Session not found' }, 404);
     const adapter = adapters[sess.primaryCliEngine] || adapters.mock;
     const snap = await compactSessionContext({
@@ -336,11 +348,44 @@ export function createWorkbenchApp(options?: {
   };
 
   const launchTerminalTask = (title: string, command: string, args: string[]) => {
-    const child = spawn('cmd.exe', ['/c', 'start', title, command, ...args], {
+    if (process.platform === 'win32') {
+      const child = spawn('cmd.exe', ['/c', 'start', title, command, ...args], {
+        detached: true,
+        stdio: 'ignore',
+        shell: false
+      });
+      child.on('error', () => {});
+      child.unref();
+      return;
+    }
+    if (process.platform === 'darwin') {
+      fs.mkdirSync(tmpDir, { recursive: true });
+      const scriptPath = path.join(tmpDir, `launch-${crypto.randomUUID().slice(0, 8)}.command`);
+      const lines = [
+        '#!/bin/sh',
+        'trap \'rm -f -- "$0"\' EXIT',
+        `export PATH=${formatPosixShellArgs([ensureCrossPlatformPath()])}`
+      ];
+      if (command === process.execPath && process.env.ELECTRON_RUN_AS_NODE === '1') {
+        lines.push('export ELECTRON_RUN_AS_NODE=1');
+      }
+      lines.push(formatPosixShellArgs([command, ...args]), '');
+      fs.writeFileSync(scriptPath, lines.join('\n'), { encoding: 'utf8', mode: 0o700 });
+      const child = spawn('open', ['-a', 'Terminal', scriptPath], {
+        detached: true,
+        stdio: 'ignore',
+        shell: false
+      });
+      child.on('error', () => {});
+      child.unref();
+      return;
+    }
+    const child = spawn('x-terminal-emulator', ['-e', command, ...args], {
       detached: true,
       stdio: 'ignore',
       shell: false
     });
+    child.on('error', () => {});
     child.unref();
   };
 
@@ -371,7 +416,7 @@ export function createWorkbenchApp(options?: {
       if (!pkg) {
         return c.json({ ok: false, message: '该引擎需通过官方桌面端安装（如 Antigravity）' }, 400);
       }
-      launchTerminalTask(`安装 ${cfg.displayName}`, 'npm.cmd', ['install', '-g', pkg]);
+      launchTerminalTask(`安装 ${cfg.displayName}`, resolvePlatformInstallCommand(), ['install', '-g', pkg]);
       return c.json({
         ok: true,
         launched: true,
@@ -513,8 +558,20 @@ export function createWorkbenchApp(options?: {
   app.post('/api/fs/open-explorer', async (c) => {
     const body = await c.req.json();
     const target = String(body.path || '');
-    if (target && fs.existsSync(target) && process.platform === 'win32') {
-      await runQuickCommand('explorer.exe', [target], undefined, 2000);
+    if (!target || !path.isAbsolute(target)) {
+      return c.json({ error: '请选择本机目录' }, 400);
+    }
+    const stat = fs.statSync(target, { throwIfNoEntry: false });
+    if (!stat?.isDirectory()) {
+      return c.json({ error: '目标不是有效目录' }, 400);
+    }
+    const resolved = fs.realpathSync(target);
+    if (process.platform === 'win32') {
+      await runQuickCommand('explorer.exe', [resolved], undefined, 2000);
+    } else if (process.platform === 'darwin') {
+      await runQuickCommand('open', ['--', resolved], undefined, 2000);
+    } else {
+      await runQuickCommand('xdg-open', ['--', resolved], undefined, 2000);
     }
     return c.json({ ok: true });
   });

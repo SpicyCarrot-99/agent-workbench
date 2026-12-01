@@ -1,0 +1,74 @@
+name: Release Desktop Builds
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'pnpm'
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: pnpm test
+      - run: pnpm package:win
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-dist
+          path: release/Agent-Workbench-*-win-*.exe
+
+  build-macos:
+    runs-on: macos-latest
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'pnpm'
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: pnpm test
+      - run: pnpm package:mac
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-dist
+          path: |
+            release/Agent-Workbench-*-mac-*.dmg
+            release/Agent-Workbench-*-mac-*.zip
+
+  release:
+    needs: [build-windows, build-macos]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/**/*
+          body: |
+            ## Agent Workbench ${{ github.ref_name }}
+            - **Windows**: 提供标准安装版 (`setup.exe`) 与免安装便携版 (`.exe`)
+            - **macOS**: 提供 Apple Silicon (`arm64`) 与 Intel (`x64`) 的 `.dmg` / `.zip`
+
+            > **macOS 首次运行提示**：由于开源版本未经过 Apple 公证，如在 macOS 15+ 遇到“已损坏”提示，请在终端执行：
+            > `xattr -dr com.apple.quarantine "/Applications/Agent Workbench.app"`
