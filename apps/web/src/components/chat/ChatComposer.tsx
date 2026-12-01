@@ -3,10 +3,11 @@ import Mention from '@tiptap/extension-mention';
 import Placeholder from '@tiptap/extension-placeholder';
 import { EditorContent, useEditor } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
-import { ArrowUp, Paperclip, Square, X } from 'lucide-react';
+import { Paperclip, SendHorizontal, Square, X } from 'lucide-react';
 import type { AttachmentRef, CliEngineId, MentionRef, Role } from '@workbench/shared';
 import { apiFetch } from '../../lib/api.js';
 import { useWorkbenchStore } from '../../stores/workbenchStore.js';
+import { formatModelOptionLabel, resolveModelOptions } from '../ModelSelector.js';
 import { RoleAvatarSvg } from '../RoleAvatarSvg.js';
 
 export const ChatComposer: React.FC = () => {
@@ -195,7 +196,9 @@ export const ChatComposer: React.FC = () => {
 
   const handleApprovalToggle = async () => {
     if (!activeSession) return;
-    const next = activeSession.approvalMode === 'standard' ? 'bypass' : 'standard';
+    const next = activeSession.approvalMode === 'standard'
+      ? activeSession.primaryCliEngine === 'codex' ? 'interactive' : 'bypass'
+      : activeSession.approvalMode === 'interactive' ? 'bypass' : 'standard';
     const res = await apiFetch(`/api/sessions/${activeSession.id}`, {
       method: 'PATCH',
       body: JSON.stringify({ approvalMode: next })
@@ -204,28 +207,28 @@ export const ChatComposer: React.FC = () => {
   };
 
   return (
-    <div className="relative mx-auto w-full max-w-3xl px-4 pb-3">
+    <div className="relative mx-auto w-full max-w-[780px] shrink-0 px-4 pt-1 pb-4 sm:px-6">
       {/* @Role Popup */}
       {mentionQuery !== null && filteredRoles.length > 0 && (
-        <div className="absolute right-4 bottom-full left-4 z-30 mb-2 max-h-72 overflow-y-auto rounded-2xl border border-zinc-200 bg-white p-1.5 shadow-xl">
+        <div className="absolute bottom-full left-4 z-30 mb-2 max-h-72 w-[min(25rem,calc(100%_-_2rem))] overflow-y-auto rounded-xl border border-[#E7E5E0] bg-white p-1.5 shadow-xl sm:left-6">
           {filteredRoles.map((r, idx) => (
             <button
               key={r.id}
               onClick={() => mentionCmd?.({ id: r.id, label: r.name })}
-              className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs ${
-                idx === mentionIndex ? 'bg-zinc-100' : 'hover:bg-zinc-50'
+              className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs transition ${
+                idx === mentionIndex ? 'bg-[#EFF6FF] text-[#1D4ED8]' : 'hover:bg-[#FAF9F6]'
               }`}
             >
-              <RoleAvatarSvg avatar={r.avatar} size={24} />
-              <span className="font-medium text-zinc-900">{r.name}</span>
-              <span className="text-zinc-400">{r.model} · {r.cliEngine}</span>
+              <RoleAvatarSvg avatar={r.avatar} themeColor={r.themeColor} size={24} />
+              <span className="font-medium text-[#1C1917]">{r.name}</span>
+              <span className="text-[#78716C]">{r.model} · {r.cliEngine}</span>
             </button>
           ))}
         </div>
       )}
 
       {/* Input Box */}
-      <div className="rounded-2xl border border-zinc-200 bg-white shadow-xs focus-within:border-zinc-300">
+      <div className="rounded-2xl border border-[#D6D3CC] bg-white shadow-[0_4px_18px_rgba(28,25,23,0.05)] transition focus-within:border-[#2563EB] focus-within:ring-2 focus-within:ring-[#2563EB]/12">
         {/* Attachments & Long Paste Chips */}
         {(attachments.length > 0 || pastedBlocks.length > 0) && (
           <div className="flex flex-wrap gap-2 px-3.5 pt-2.5">
@@ -275,28 +278,29 @@ export const ChatComposer: React.FC = () => {
           {activeTurn ? (
             <button
               onClick={() => void cancelActiveTurn()}
-              className="flex h-8 w-8 items-center justify-center rounded-full bg-zinc-900 text-white hover:bg-zinc-700"
+              className="flex h-8 items-center gap-1.5 rounded-xl bg-[#1C1917] px-3.5 text-xs font-medium text-white transition hover:bg-[#292524]"
               title="中止当前任务"
             >
               <Square className="h-3.5 w-3.5 fill-current" />
+              停止
             </button>
           ) : (
             <button
               onClick={() => void handleSend()}
-              className="flex h-8 w-8 items-center justify-center rounded-full bg-zinc-900 text-white hover:bg-zinc-700"
+              className="flex h-8 items-center gap-1.5 rounded-xl bg-[#2563EB] px-3.5 text-xs font-medium text-white shadow-2xs transition hover:bg-[#1D4ED8]"
               title="发送 (Enter)"
             >
-              <ArrowUp className="h-4 w-4" />
+              <SendHorizontal className="h-4 w-4" />发送
             </button>
           )}
         </div>
       </div>
 
       {/* Bottom Status Bar */}
-      <div className="mt-2 flex items-center justify-between px-1 text-[11px] text-zinc-400">
+      <div className="mt-2 flex flex-wrap items-center justify-between gap-1 px-1 text-[11px] text-[#78716C]">
         <div>{tokensPerSec > 0 ? `${tokensPerSec} Token/s` : '就绪'}</div>
         {activeSession && (
-          <div className="flex items-center gap-3">
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5 sm:gap-3">
             <select
               value={`${activeSession.primaryCliEngine}::${activeSession.primaryModel}`}
               onChange={(e) => {
@@ -305,13 +309,16 @@ export const ChatComposer: React.FC = () => {
               }}
               className="bg-transparent text-zinc-500 outline-none hover:text-zinc-800"
             >
-              {adapters.filter((a) => a.enabled).map((a) =>
-                a.availableModels.map((m) => (
+              {adapters.filter((a) => a.enabled).map((a) => {
+                const opts = a.engineId === activeSession.primaryCliEngine
+                  ? resolveModelOptions(a, activeSession.primaryModel)
+                  : a.availableModels;
+                return opts.map((m) => (
                   <option key={`${a.engineId}::${m.id}`} value={`${a.engineId}::${m.id}`}>
-                    {m.label} · {a.displayName}
+                    {formatModelOptionLabel(m)} · {a.displayName}
                   </option>
-                ))
-              )}
+                ));
+              })}
             </select>
 
             <button
@@ -320,7 +327,7 @@ export const ChatComposer: React.FC = () => {
                 activeSession.approvalMode === 'bypass' ? 'bg-amber-50 text-amber-600' : 'text-zinc-500 hover:bg-zinc-100'
               }`}
             >
-              {activeSession.approvalMode === 'bypass' ? '跳过权限确认' : '常规确认'}
+              {activeSession.approvalMode === 'bypass' ? '跳过权限确认' : activeSession.approvalMode === 'interactive' ? '单步审批' : '常规确认'}
             </button>
           </div>
         )}

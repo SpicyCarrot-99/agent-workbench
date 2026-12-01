@@ -39,9 +39,9 @@ export class ClaudeAdapter implements CliAdapter {
       '-p',
       '--output-format', 'stream-json',
       '--verbose',
-      '--include-partial-messages',
-      '--model', req.model
+      '--include-partial-messages'
     ];
+    if (req.model && req.model !== 'auto') args.push('--model', req.model);
     if (req.effort) args.push('--effort', req.effort);
     if (req.resumeSessionId) args.push('--resume', req.resumeSessionId);
     if (req.depth >= 1) args.push('--no-session-persistence');
@@ -52,7 +52,7 @@ export class ClaudeAdapter implements CliAdapter {
     if (req.permission === 'readonly') {
       args.push(
         '--permission-mode', 'plan',
-        '--tools', 'Read,Glob,Grep',
+        '--tools', req.verifyOnly ? '' : 'Read,Glob,Grep',
         '--strict-mcp-config',
         '--mcp-config', emptyMcpPath,
         '--permission-prompts', 'none',
@@ -72,7 +72,7 @@ export class ClaudeAdapter implements CliAdapter {
       }
     }
 
-    if (req.extraArgs?.length) args.push(...req.extraArgs);
+    if (req.permission === 'readwrite' && req.extraArgs?.length) args.push(...req.extraArgs);
 
     const gitBefore = req.permission === 'readwrite' ? await captureGitStatusMap(req.cwd) : new Map();
     let finalText = '';

@@ -111,6 +111,8 @@ export interface SpawnLinesOptions {
   args: string[];
   cwd: string;
   stdinText?: string;
+  keepStdinOpen?: boolean;
+  env?: NodeJS.ProcessEnv;
   timeoutMs: number;
   abortSignal: AbortSignal;
   onStdoutLine: (line: string) => void;
@@ -125,8 +127,10 @@ export function spawnLineProcess(opts: SpawnLinesOptions): {
     cwd: opts.cwd,
     shell: false,
     windowsHide: true,
+    detached: process.platform !== 'win32',
     env: {
       ...process.env,
+      ...opts.env,
       LANG: 'C.UTF-8',
       PYTHONUTF8: '1',
       NO_COLOR: '1',
@@ -157,13 +161,16 @@ export function spawnLineProcess(opts: SpawnLinesOptions): {
     }
   });
 
+  // A child can exit during startup before consuming the prompt.
+  child.stdin?.on('error', () => {});
   if (opts.stdinText !== undefined) {
     child.stdin?.write(opts.stdinText, 'utf8');
   }
-  child.stdin?.end();
+  if (!opts.keepStdinOpen) child.stdin?.end();
 
   const onAbort = () => killProcessTree(child.pid);
   opts.abortSignal.addEventListener('abort', onAbort, { once: true });
+  if (opts.abortSignal.aborted) onAbort();
 
   const timer = setTimeout(() => {
     killProcessTree(child.pid);
@@ -177,7 +184,7 @@ export function spawnLineProcess(opts: SpawnLinesOptions): {
       if (tailOut.trim()) opts.onStdoutLine(tailOut);
       const tailErr = errBuf + errDec.end();
       if (tailErr.trim()) opts.onStderrLine(tailErr);
-      resolve(code ?? 0);
+      resolve(code ?? 1);
     });
     child.on('error', () => {
       clearTimeout(timer);
@@ -189,25 +196,31 @@ export function spawnLineProcess(opts: SpawnLinesOptions): {
   return { child, done };
 }
 
-export async function runQuickCommand(command: string, args: string[], cwd?: string, timeoutMs = 6000): Promise<{ code: number; stdout: string; stderr: string }> {
+export async function runQuickCommand(
+  command: string, args: string[], cwd?: string, timeoutMs = 6000, env?: NodeJS.ProcessEnv
+): Promise<{ code: number; stdout: string; stderr: string }> {
   return new Promise((resolve) => {
     const child = spawn(command, args, {
       cwd,
       shell: false,
       windowsHide: true,
-      env: { ...process.env, LANG: 'C.UTF-8', NO_COLOR: '1', FORCE_COLOR: '0' }
+      detached: process.platform !== 'win32',
+      env: { ...process.env, ...env, LANG: 'C.UTF-8', NO_COLOR: '1', FORCE_COLOR: '0' }
     });
+    const outDecoder = new StringDecoder('utf8');
+    const errDecoder = new StringDecoder('utf8');
     let stdout = '';
     let stderr = '';
+    let timedOut = false;
     const timer = setTimeout(() => {
+      timedOut = true;
       killProcessTree(child.pid);
-      resolve({ code: 124, stdout, stderr });
     }, timeoutMs);
-    child.stdout?.on('data', (d) => (stdout += d.toString('utf8')));
-    child.stderr?.on('data', (d) => (stderr += d.toString('utf8')));
+    child.stdout?.on('data', (d) => (stdout += outDecoder.write(d)));
+    child.stderr?.on('data', (d) => (stderr += errDecoder.write(d)));
     child.on('close', (code) => {
       clearTimeout(timer);
-      resolve({ code: code ?? 1, stdout, stderr });
+      resolve({ code: timedOut ? 124 : code ?? 1, stdout: stdout + outDecoder.end(), stderr: stderr + errDecoder.end() });
     });
     child.on('error', () => {
       clearTimeout(timer);

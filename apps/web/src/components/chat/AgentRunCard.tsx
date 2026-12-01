@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ChevronDown, ChevronRight, FileCode2, RefreshCw, Square } from 'lucide-react';
+import { ChevronDown, ChevronRight, FileCode2, GitMerge, RefreshCw, Square } from 'lucide-react';
 import type { AgentRun, CliEngineId } from '@workbench/shared';
 import { apiFetch } from '../../lib/api.js';
 import { useWorkbenchStore } from '../../stores/workbenchStore.js';
@@ -9,6 +9,8 @@ export const AgentRunCard: React.FC<{ run: AgentRun }> = ({ run }) => {
   const { roles, adapters, runLogs, setEditingRoleId, setDiffTarget } = useWorkbenchStore();
   const [expanded, setExpanded] = useState(false);
   const [retrying, setRetrying] = useState(false);
+  const [applying, setApplying] = useState(false);
+  const [applyError, setApplyError] = useState('');
   const [switchEngine, setSwitchEngine] = useState<CliEngineId>(run.cliEngine);
 
   const role = roles.find((r) => r.id === run.roleId || r.name === run.roleNameSnapshot);
@@ -35,23 +37,43 @@ export const AgentRunCard: React.FC<{ run: AgentRun }> = ({ run }) => {
     }
   };
 
+  const worktreeState = run.worktree?.state;
+  const handleApply = async () => {
+    setApplying(true);
+    setApplyError('');
+    try {
+      const res = await apiFetch<{ run: AgentRun; cleanupError?: string }>('/api/runs/' + run.id + '/apply', {
+        method: 'POST',
+        body: '{}'
+      });
+      useWorkbenchStore.setState((s) => ({
+        runs: s.runs.map((existing) => existing.id === res.run.id ? res.run : existing)
+      }));
+      setApplyError(res.cleanupError || '');
+    } catch (err) {
+      setApplyError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setApplying(false);
+    }
+  };
+
   const statusBadge =
     run.status === 'running'
-      ? { label: '执行中', cls: 'bg-blue-50 text-blue-600' }
+      ? { label: '执行中', cls: 'bg-[#EFF6FF] text-[#1D4ED8]' }
       : run.status === 'completed'
-      ? { label: '已完成', cls: 'bg-emerald-50 text-emerald-600' }
+      ? { label: '已完成', cls: 'bg-[#F0FDF4] text-[#15803D]' }
       : run.status === 'cancelled'
-      ? { label: '已中止', cls: 'bg-zinc-100 text-zinc-500' }
-      : { label: '失败', cls: 'bg-rose-50 text-rose-600' };
+      ? { label: '已中止', cls: 'bg-[#F4F3EF] text-[#78716C]' }
+      : { label: '失败', cls: 'bg-[#FFF1F2] text-[#BE123C]' };
 
   return (
-    <div className="my-2.5 overflow-hidden rounded-xl border border-zinc-200/90 bg-white shadow-2xs">
+    <div id={`run-card-${run.id}`} className="overflow-hidden rounded-xl border border-[#E7E5E0] bg-white shadow-[0_1px_2px_rgba(28,25,23,0.03)] transition-all">
       {/* Header */}
       <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
         <div className="flex min-w-0 items-center gap-2.5">
           <button
             onClick={() => role && setEditingRoleId(role.id)}
-            title="点击微调工牌配置"
+            title="编辑职位"
             className="shrink-0 transition-transform hover:scale-105"
           >
             <RoleAvatarSvg
@@ -101,7 +123,7 @@ export const AgentRunCard: React.FC<{ run: AgentRun }> = ({ run }) => {
               <button
                 onClick={() => void handleRetry(switchEngine)}
                 disabled={retrying}
-                className="flex items-center gap-1 rounded-md bg-zinc-900 px-2 py-1 text-[11px] text-white hover:bg-zinc-800 disabled:opacity-50"
+                className="flex items-center gap-1 rounded-md bg-[#2563EB] px-2 py-1 text-[11px] text-white hover:bg-[#1D4ED8] disabled:opacity-50"
               >
                 <RefreshCw className={`h-3 w-3 ${retrying ? 'animate-spin' : ''}`} />
                 {switchEngine === run.cliEngine ? '重试' : '换引擎补跑'}
@@ -119,7 +141,7 @@ export const AgentRunCard: React.FC<{ run: AgentRun }> = ({ run }) => {
 
       {/* Final Summary */}
       {(run.finalSummary || run.errorMessage) && (
-        <div className="border-t border-zinc-100 bg-zinc-50/50 px-3.5 py-2.5 text-xs leading-relaxed whitespace-pre-wrap text-zinc-700">
+        <div className="border-t border-[#EFECE6] bg-[#FAF9F6] px-3.5 py-2.5 text-xs leading-relaxed whitespace-pre-wrap text-[#44403C]">
           {run.errorMessage ? (
             <span className="text-rose-600">{run.errorMessage}</span>
           ) : (
@@ -150,9 +172,28 @@ export const AgentRunCard: React.FC<{ run: AgentRun }> = ({ run }) => {
         </div>
       )}
 
+      {(worktreeState === 'ready' || worktreeState === 'cleanup_pending' || worktreeState === 'applied') && (
+        <div className="flex flex-wrap items-center gap-2 border-t border-zinc-100 px-3.5 py-2">
+          {worktreeState === 'applied' ? (
+            <span className="text-[11px] text-emerald-600">已应用 · 临时 worktree 已清理</span>
+          ) : (
+            <button
+              onClick={() => void handleApply()}
+              disabled={applying}
+              title="应用到当前分支的工作区并清理临时 worktree"
+              className="flex items-center gap-1.5 rounded-md border border-zinc-200 bg-white px-2 py-1 text-[11px] text-zinc-700 hover:bg-zinc-50 disabled:opacity-50"
+            >
+              <GitMerge className="h-3 w-3" />
+              {applying ? '处理中…' : worktreeState === 'cleanup_pending' ? '重试清理 worktree' : '应用到当前分支'}
+            </button>
+          )}
+          {applyError && <div role="alert" className="basis-full whitespace-pre-wrap break-words text-[11px] text-rose-600">{applyError}</div>}
+        </div>
+      )}
+
       {/* Collapsible Process Logs */}
       {expanded && (
-        <div className="max-h-56 overflow-y-auto border-t border-zinc-100 bg-zinc-950 p-3 font-mono text-[11px] leading-relaxed whitespace-pre-wrap text-zinc-300">
+        <div className="max-h-56 overflow-y-auto border-t border-[#E7E5E0] bg-[#1C1917] p-3 font-mono text-[11px] leading-relaxed whitespace-pre-wrap text-[#E7E5E0]">
           {logText || '（暂无增量过程日志）'}
         </div>
       )}

@@ -26,7 +26,14 @@ export interface Role {
 }
 
 export type SessionStatus = 'active' | 'completed' | 'archived';
-export type ApprovalMode = 'standard' | 'bypass';
+export type ApprovalMode = 'standard' | 'bypass' | 'interactive';
+
+export interface CommandApproval {
+  id: string;
+  command: string;
+  cwd: string;
+  reason?: string;
+}
 
 export interface Session {
   id: string;
@@ -99,6 +106,13 @@ export interface ChangedFileStat {
   deletions: number;
 }
 
+export interface RunWorktree {
+  repoRoot: string;
+  baseCommit: string;
+  relativeProjectPath: string;
+  state: 'pending' | 'ready' | 'cleanup_pending' | 'applied';
+}
+
 export interface AgentRun {
   id: string;
   sessionId: string;
@@ -116,6 +130,7 @@ export interface AgentRun {
   liveActivity?: string;
   finalSummary: string;
   changedFiles: ChangedFileStat[];
+  worktree?: RunWorktree;
   logFilePath: string;
   inputTokens: number;
   outputTokens: number;
@@ -131,6 +146,11 @@ export interface ModelOption {
   id: string;
   label: string;
   contextLimitTokens: number;
+  source?: 'preset' | 'cli' | 'custom';
+  verified?: boolean;
+  verifiedAt?: string;
+  lastError?: string;
+  updatedAt?: string;
 }
 
 export type AuthStatus = 'ready' | 'unauthenticated' | 'missing';
@@ -149,6 +169,10 @@ export interface CLIAdapterConfig {
   authStatus: AuthStatus;
   sandboxSupported?: boolean;
   lastHealthCheckAt?: string;
+  catalogSource?: 'preset' | 'cli' | 'mixed';
+  catalogUpdatedAt?: string;
+  catalogVersion?: string;
+  catalogError?: string;
 }
 
 export interface ContextSnapshot {
@@ -166,10 +190,26 @@ export interface RecentProject {
   lastUsedAt: string;
 }
 
+export interface TeamHandoff {
+  id: string;
+  sessionId: string;
+  turnId: string;
+  round: number;
+  sequence: number;
+  fromRole: string;
+  toRole: string;
+  sourceRunId?: string;
+  targetRunId?: string;
+  summary: string;
+  status: 'delivered' | 'consumed' | 'cancelled' | 'failed';
+  createdAt: string;
+}
+
 export interface SessionStateHydration {
   session: Session;
   messages: Message[];
   runs: AgentRun[];
+  handoffs: TeamHandoff[];
   activeTurn: Turn | null;
   snapshot: ContextSnapshot | null;
 }

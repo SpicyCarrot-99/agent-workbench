@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import { serve } from '@hono/node-server';
 import { Hono } from 'hono';
 import { streamSSE } from 'hono/streaming';
@@ -12,14 +13,20 @@ import { GeminiAdapter } from './adapters/gemini.js';
 import { MockAdapter } from './adapters/mock.js';
 import type { CliAdapter } from './adapters/types.js';
 import { getGitBranch, readGitDiffForFile, runQuickCommand } from './adapters/win-proc.js';
-import { WorkbenchRepo } from './db/repo.js';
+import { mergeAdapterModels, WorkbenchRepo } from './db/repo.js';
 import { initDatabase } from './db/sqlite.js';
 import { SecurityManager } from './middleware/security.js';
 import { compactSessionContext } from './orchestrator/compact.js';
 import { OrchestratorEngine } from './orchestrator/engine.js';
 import { EventBus } from './orchestrator/event-bus.js';
+import { Automations } from './orchestrator/automations.js';
 
-export function createWorkbenchApp(options?: { dataDir?: string; fixedToken?: string; port?: number }) {
+export function createWorkbenchApp(options?: {
+  dataDir?: string;
+  fixedToken?: string;
+  port?: number;
+  adapters?: Partial<Record<CliEngineId, CliAdapter>>;
+}) {
   const rootDir = path.resolve(import.meta.dirname, '..', '..', '..');
   const dataDir = options?.dataDir ?? path.join(rootDir, 'data');
   const tmpDir = path.join(dataDir, 'tmp');
@@ -36,15 +43,49 @@ export function createWorkbenchApp(options?: { dataDir?: string; fixedToken?: st
     codex: new CodexAdapter(),
     agy: new AgyAdapter(),
     gemini: new GeminiAdapter(),
-    mock: new MockAdapter()
+    mock: new MockAdapter(),
+    ...options?.adapters
   };
 
-  const engine = new OrchestratorEngine(repo, adapters, bus, dataDir, security.token, port);
+  const engine = new OrchestratorEngine(repo, adapters, bus, dataDir, security.internalToken, port);
+  const automations = new Automations(wdb.db, repo, engine, bus);
   const app = new Hono();
 
   app.use('*', security.middleware());
 
   app.get('/api/health', (c) => c.json({ ok: true, ftsEnabled: wdb.ftsEnabled }));
+  app.get('/api/sessions/:id/approvals', (c) => c.json({ approvals: engine.listApprovals(c.req.param('id')) }));
+  app.post('/api/sessions/:id/approvals/:approvalId', async (c) => {
+    const { decision } = await c.req.json();
+    if (decision !== 'accept' && decision !== 'decline') return c.json({ error: '审批选项无效' }, 400);
+    const ok = engine.decideApproval(c.req.param('id'), c.req.param('approvalId'), decision === 'accept');
+    return ok ? c.json({ ok }) : c.json({ error: '该审批已经结束' }, 404);
+  });
+  app.get('/api/automations', (c) => c.json({ automations: automations.list() }));
+  app.post('/api/automations', async (c) => {
+    try {
+      automations.create(await c.req.json());
+      return c.json({ automations: automations.list() }, 201);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+    }
+  });
+  app.post('/api/automations/:id/run', (c) => {
+    try {
+      automations.trigger(c.req.param('id'));
+      return c.json({ automations: automations.list() }, 202);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : String(err) }, 409);
+    }
+  });
+  app.delete('/api/automations/:id', (c) => {
+    try {
+      automations.remove(c.req.param('id'));
+      return c.json({ automations: automations.list() });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : String(err) }, 409);
+    }
+  });
 
   app.post('/api/sse-ticket', (c) => c.json({ ticket: security.issueSseTicket() }));
 
@@ -75,27 +116,45 @@ export function createWorkbenchApp(options?: { dataDir?: string; fixedToken?: st
     const body = await c.req.json();
     const projectPath = body.projectPath || process.cwd();
     const gitBranch = await getGitBranch(projectPath);
+    const primaryCliEngine = body.primaryCliEngine || 'claude';
     const session = repo.createSession({
       title: body.title,
       projectPath,
       gitBranch,
-      primaryCliEngine: body.primaryCliEngine || 'claude',
-      primaryModel: body.primaryModel || 'claude-opus-5-5',
+      primaryCliEngine,
+      primaryModel: body.primaryModel || repo.getAdapter(primaryCliEngine)?.defaultModel || 'claude-opus-5-5',
       primaryRoleId: body.primaryRoleId,
       approvalMode: body.approvalMode || 'standard',
       contextLimitTokens: body.contextLimitTokens || 200000
     });
     return c.json({ session }, 201);
   });
-  app.get('/api/sessions/:id/state', (c) => {
-    const state = repo.getSessionState(c.req.param('id'));
+  app.get('/api/sessions/:id/state', async (c) => {
+    const sessionId = c.req.param('id');
+    await engine.recoverWorktreeResults(sessionId);
+    const state = repo.getSessionState(sessionId);
     if (!state) return c.json({ error: 'Session not found' }, 404);
     return c.json(state);
   });
   app.patch('/api/sessions/:id', async (c) => {
     const body = await c.req.json();
-    if (body.projectPath) {
+    if (Object.hasOwn(body, 'projectPath')) {
+      if (typeof body.projectPath !== 'string' || !path.isAbsolute(body.projectPath) ||
+        !fs.statSync(body.projectPath, { throwIfNoEntry: false })?.isDirectory()) {
+        return c.json({ error: '请选择存在的本机目录' }, 400);
+      }
+      if (engine.isSessionLocked(c.req.param('id'))) {
+        return c.json({ error: '当前任务执行中，完成后可切换项目' }, 409);
+      }
+      body.projectPath = fs.realpathSync(body.projectPath);
       body.gitBranch = await getGitBranch(body.projectPath);
+      if (engine.isSessionLocked(c.req.param('id'))) return c.json({ error: '当前任务执行中' }, 409);
+      if (repo.getSession(c.req.param('id'))?.projectPath !== body.projectPath) {
+        body.externalSessionId = undefined;
+        body.externalSessionEngine = undefined;
+        body.externalSessionProjectPath = undefined;
+        body.contextUsedTokens = 0;
+      }
     }
     const session = repo.updateSession(c.req.param('id'), body);
     if (!session) return c.json({ error: 'Session not found' }, 404);
@@ -155,11 +214,21 @@ export function createWorkbenchApp(options?: { dataDir?: string; fixedToken?: st
   app.get('/api/runs/:runId/diff', async (c) => {
     const run = repo.getRun(c.req.param('runId'));
     if (!run) return c.json({ error: 'Run not found' }, 404);
-    const sess = repo.getSession(run.sessionId);
     const file = c.req.query('file');
-    if (!sess || !file) return c.json({ diff: '' });
-    const diff = await readGitDiffForFile(sess.projectPath, file);
+    const fileIndex = run.changedFiles.findIndex((changed) => changed.path === file);
+    if (!file || fileIndex < 0) return c.json({ diff: '' });
+    const sess = repo.getSession(run.sessionId);
+    const diff = run.worktree
+      ? await engine.worktreeDiff(run, fileIndex)
+      : sess ? await readGitDiffForFile(sess.projectPath, file) : '';
     return c.json({ diff });
+  });
+  app.post('/api/runs/:runId/apply', async (c) => {
+    try {
+      return c.json(await engine.applyRunChanges(c.req.param('runId')));
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : String(err) }, 409);
+    }
   });
   app.get('/api/runs/:runId/log', (c) => {
     const run = repo.getRun(c.req.param('runId'));
@@ -170,15 +239,22 @@ export function createWorkbenchApp(options?: { dataDir?: string; fixedToken?: st
 
   // ---- Internal MCP Delegate ----
   app.post('/api/internal/delegate', async (c) => {
-    const body = await c.req.json();
-    const env = await engine.handleInternalMcpDelegate({
-      sessionId: String(body.sessionId || ''),
-      turnId: String(body.turnId || ''),
-      parentRunId: body.parentRunId || undefined,
-      roleName: String(body.role || ''),
-      instruction: String(body.instruction || '')
-    });
-    return c.json(env);
+    try {
+      const body = await c.req.json();
+      const env = await engine.handleInternalMcpDelegate({
+        sessionId: String(body.sessionId || ''),
+        turnId: String(body.turnId || ''),
+        parentRunId: String(body.parentRunId || ''),
+        roleName: String(body.role || ''),
+        instruction: String(body.instruction || ''),
+        fromRole: typeof body.fromRole === 'string' ? body.fromRole : undefined,
+        sourceRunId: typeof body.sourceRunId === 'string' ? body.sourceRunId : undefined,
+        handoffSummary: typeof body.handoffSummary === 'string' ? body.handoffSummary : undefined
+      });
+      return c.json(env);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : String(err) }, 409);
+    }
   });
 
   // ---- Adapters ----
@@ -208,9 +284,140 @@ export function createWorkbenchApp(options?: { dataDir?: string; fixedToken?: st
     );
     return c.json({ adapters: results });
   });
+  app.post('/api/adapters/:engineId/models/refresh', async (c) => {
+    const engineId = c.req.param('engineId') as CliEngineId;
+    const cfg = repo.getAdapter(engineId);
+    const impl = adapters[engineId];
+    if (!cfg || !impl) return c.json({ error: 'Adapter not found' }, 404);
+    const probe = await impl.probe(cfg.executablePath || undefined);
+    if (!impl.listModels) {
+      const updated = repo.updateAdapter(engineId, {
+        executablePath: probe.executablePath || cfg.executablePath,
+        detectedVersion: probe.detectedVersion,
+        authStatus: probe.authStatus,
+        catalogSource: cfg.availableModels.some((m) => m.source === 'custom') ? 'mixed' : 'preset',
+        catalogUpdatedAt: new Date().toISOString(),
+        catalogVersion: probe.detectedVersion,
+        catalogError: undefined
+      });
+      return c.json({ adapter: updated });
+    }
+    try {
+      const discovered = await impl.listModels(probe.executablePath || cfg.executablePath || undefined);
+      const merged = mergeAdapterModels(cfg.availableModels, discovered, engineId);
+      const hasCustom = merged.some((m) => m.source === 'custom');
+      const updated = repo.updateAdapter(engineId, {
+        executablePath: probe.executablePath || cfg.executablePath,
+        detectedVersion: probe.detectedVersion,
+        authStatus: probe.authStatus,
+        availableModels: merged,
+        catalogSource: hasCustom ? 'mixed' : 'cli',
+        catalogUpdatedAt: new Date().toISOString(),
+        catalogVersion: probe.detectedVersion,
+        catalogError: undefined
+      });
+      return c.json({ adapter: updated });
+    } catch (err) {
+      const updated = repo.updateAdapter(engineId, {
+        catalogError: err instanceof Error ? err.message : String(err)
+      });
+      return c.json({ adapter: updated });
+    }
+  });
+  app.post('/api/adapters/:engineId/models/custom', async (c) => {
+    const engineId = c.req.param('engineId') as CliEngineId;
+    const cfg = repo.getAdapter(engineId);
+    if (!cfg) return c.json({ error: 'Adapter not found' }, 404);
+    const body = await c.req.json();
+    const id = String(body.id || '').trim();
+    if (!id) return c.json({ error: '模型 ID 不能为空' }, 400);
+    const action = body.action === 'remove' ? 'remove' : 'add';
+    let next = [...cfg.availableModels];
+    if (action === 'remove') {
+      next = next.filter((m) => !(m.id === id && m.source === 'custom'));
+    } else if (!next.some((m) => m.id === id)) {
+      next.push({
+        id,
+        label: String(body.label || id).trim(),
+        contextLimitTokens: Number(body.contextLimitTokens) || 200000,
+        source: 'custom',
+        updatedAt: new Date().toISOString()
+      });
+    }
+    const updated = repo.updateAdapter(engineId, {
+      availableModels: next,
+      catalogSource: next.some((m) => m.source === 'cli') ? 'mixed' : 'preset'
+    });
+    return c.json({ adapter: updated });
+  });
+  app.post('/api/adapters/:engineId/models/verify', async (c) => {
+    const engineId = c.req.param('engineId') as CliEngineId;
+    const cfg = repo.getAdapter(engineId);
+    const impl = adapters[engineId];
+    if (!cfg || !impl) return c.json({ error: 'Adapter not found' }, 404);
+    const body = await c.req.json();
+    const modelId = String(body.model || cfg.defaultModel).trim();
+    const verifyDir = path.join(dataDir, 'tmp', `verify-${crypto.randomUUID().slice(0, 8)}`);
+    fs.mkdirSync(verifyDir, { recursive: true });
+    const runId = `verify-${crypto.randomUUID().slice(0, 8)}`;
+    const now = new Date().toISOString();
+    try {
+      const res = await impl.run(
+        {
+          runId,
+          sessionId: 'verify',
+          turnId: runId,
+          cwd: verifyDir,
+          depth: 1,
+          permission: 'readonly',
+          approvalMode: 'standard',
+          model: modelId,
+          prompt: 'Reply with exactly OK',
+          timeoutMs: 25000,
+          executableOverride: cfg.executablePath || undefined,
+          sandboxSupported: cfg.sandboxSupported,
+          verifyOnly: true,
+          tmpDir: path.join(dataDir, 'tmp'),
+          logFilePath: path.join(dataDir, 'logs', `${runId}.jsonl`)
+        },
+        () => {},
+        new AbortController().signal
+      );
+      const ok = res.exitCode === 0;
+      const nextModels = cfg.availableModels.map((m) =>
+        m.id === modelId
+          ? { ...m, verified: ok, verifiedAt: now, lastError: ok ? undefined : (res.errorMessage || '验证失败') }
+          : m
+      );
+      const updated = repo.updateAdapter(engineId, { availableModels: nextModels });
+      return c.json({ ok, model: modelId, error: ok ? undefined : res.errorMessage, adapter: updated });
+    } finally {
+      try { fs.rmSync(verifyDir, { recursive: true, force: true }); } catch { /* ignore */ }
+    }
+  });
 
   // ---- File System & Search & Attachments ----
   app.get('/api/fs/recent', (c) => c.json({ projects: repo.listRecentProjects(5) }));
+  app.get('/api/fs/directories', async (c) => {
+    const target = c.req.query('path') || os.homedir();
+    if (!path.isAbsolute(target)) return c.json({ error: '请选择本机目录' }, 400);
+    try {
+      const current = await fs.promises.realpath(target);
+      const parent = path.dirname(current);
+      const directories = (await fs.promises.readdir(current, { withFileTypes: true }))
+        .filter((entry) => entry.isDirectory())
+        .sort((a, b) => a.name.localeCompare(b.name))
+        .map((entry) => ({ name: entry.name, path: path.join(current, entry.name) }));
+      const drivePaths = process.platform === 'win32'
+        ? Array.from({ length: 26 }, (_, i) => String.fromCharCode(65 + i) + ':' + path.sep)
+        : ['/'];
+      const roots = (await Promise.all(drivePaths.map(async (drive) =>
+        (await fs.promises.stat(drive).catch(() => null))?.isDirectory() ? drive : null))).filter(Boolean);
+      return c.json({ current, parent: parent !== current ? parent : null, directories, roots });
+    } catch {
+      return c.json({ error: '无法读取该目录' }, 400);
+    }
+  });
   app.post('/api/fs/open-explorer', async (c) => {
     const body = await c.req.json();
     const target = String(body.path || '');
@@ -277,13 +484,14 @@ export function createWorkbenchApp(options?: { dataDir?: string; fixedToken?: st
     });
   });
 
-  return { app, repo, security, bus, engine };
+  return { app, repo, security, bus, engine, automations };
 }
 
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(import.meta.filename);
-if (isMain) {
+if (isMain && process.env.WORKBENCH_BUNDLED_SERVER !== '1') {
   const port = Number(process.env.PORT || 4311);
-  const { app } = createWorkbenchApp({ port });
+  const { app, automations } = createWorkbenchApp({ port });
+  setInterval(() => automations.tick(), 1000).unref();
   serve({ fetch: app.fetch, hostname: '127.0.0.1', port }, () => {
     console.log(`[Agent Workbench Server] Listening on http://127.0.0.1:${port}`);
   });

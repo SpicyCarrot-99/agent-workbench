@@ -3,13 +3,19 @@
   "private": true,
   "version": "0.1.0",
   "type": "module",
+  "main": "desktop/main.cjs",
   "scripts": {
     "dev": "pnpm --parallel --filter @workbench/server --filter @workbench/web dev",
     "build": "pnpm -r build",
     "typecheck": "pnpm -r typecheck",
-    "test": "pnpm --filter @workbench/server test"
+    "test": "pnpm --filter @workbench/server test",
+    "desktop": "pnpm build && node desktop/stage.mjs && electron .",
+    "package:win": "pnpm build && node desktop/stage.mjs && electron-builder --win portable --x64"
   },
   "devDependencies": {
+    "electron": "45.5.0",
+    "electron-builder": "26.18.0",
+    "esbuild": "0.27.3",
     "typescript": "^5.8.2"
   }
 }

@@ -1,188 +1,289 @@
-import React, { useState } from 'react';
-import { Clock, FolderPlus, Plus, Puzzle, Search, Settings, Trash2, Users } from 'lucide-react';
+import { useState } from 'react';
+import {
+  Clock3,
+  Folder,
+  Globe2,
+  Layers3,
+  PanelLeft,
+  PanelLeftClose,
+  Plus,
+  Search,
+  Settings,
+  Terminal,
+  Trash2,
+  Users
+} from 'lucide-react';
 import { apiFetch } from '../../lib/api.js';
-import { useWorkbenchStore } from '../../stores/workbenchStore.js';
-import { RoleAvatarSvg } from '../RoleAvatarSvg.js';
+import { useWorkbenchStore, type ActiveNav } from '../../stores/workbenchStore.js';
 
-export const Sidebar: React.FC = () => {
+const navigation = [
+  { id: 'chat', name: '工作台', icon: Layers3 },
+  { id: 'projects', name: '项目', icon: Folder },
+  { id: 'roles', name: '职位团队', icon: Users },
+  { id: 'automations', name: '自动化', icon: Clock3 },
+  { id: 'preview', name: '网页预览', icon: Globe2 }
+] as const;
+
+function pathBasename(p?: string) {
+  if (!p) return '未绑定目录';
+  const parts = p.replace(/[\\/]+$/, '').split(/[\\/]/);
+  return parts[parts.length - 1] || p;
+}
+
+export function WorkbenchNavigation() {
   const {
-    nav, setNav, sessions, roles, activeSessionId,
-    runningSessions, errorSessions,
-    selectSession, createNewSession, setSearchOpen, setEditingRoleId
+    nav,
+    setNav,
+    sessions,
+    activeSessionId,
+    runningSessions,
+    errorSessions,
+    selectSession,
+    createNewSession,
+    setSearchOpen,
+    taskDrawerOpen,
+    setTaskDrawerOpen
   } = useWorkbenchStore();
-  const [toast, setToast] = useState<string | null>(null);
+  const [error, setError] = useState('');
 
-  const showPlaceholder = (label: string) => {
-    setToast(`${label}将在 P1/P2 阶段开放`);
-    setTimeout(() => setToast(null), 2200);
-  };
+  async function openSession(id: string) {
+    try {
+      await selectSession(id);
+      setError('');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  }
 
-  const handleDeleteSession = async (e: React.MouseEvent, id: string) => {
-    e.stopPropagation();
-    await apiFetch(`/api/sessions/${id}`, { method: 'DELETE' });
-    useWorkbenchStore.setState((s) => ({
-      sessions: s.sessions.filter((x) => x.id !== id),
-      activeSessionId: s.activeSessionId === id ? null : s.activeSessionId,
-      activeSession: s.activeSessionId === id ? null : s.activeSession
-    }));
-  };
+  async function newSession() {
+    try {
+      await createNewSession();
+      setError('');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  }
 
-  const activeList = sessions.filter((s) => s.status === 'active' || runningSessions[s.id]);
-  const endedList = sessions.filter((s) => s.status !== 'active' && !runningSessions[s.id]);
+  async function remove(id: string) {
+    try {
+      await apiFetch('/api/sessions/' + id, { method: 'DELETE' });
+      useWorkbenchStore.setState((state) => ({
+        sessions: state.sessions.filter((session) => session.id !== id),
+        activeSessionId: state.activeSessionId === id ? null : state.activeSessionId,
+        activeSession: state.activeSessionId === id ? null : state.activeSession
+      }));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  function go(page: ActiveNav) {
+    setNav(page);
+  }
 
   return (
-    <aside className="flex h-full w-[260px] shrink-0 flex-col border-r border-zinc-200/80 bg-[#F7F7F8] select-none">
-      {/* Top Navigation */}
-      <div className="space-y-0.5 px-2.5 pt-3 pb-2">
-        <button
-          onClick={() => void createNewSession()}
-          className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-sm font-medium text-zinc-700 hover:bg-zinc-200/60"
-        >
-          <Plus className="h-4 w-4 text-zinc-500" />
-          <span>新任务</span>
-        </button>
-        <button
-          onClick={() => setSearchOpen(true)}
-          className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-sm text-zinc-700 hover:bg-zinc-200/60"
-        >
-          <span className="flex items-center gap-2.5">
-            <Search className="h-4 w-4 text-zinc-500" />
-            <span>搜索</span>
-          </span>
-          <kbd className="rounded border border-zinc-200 bg-white px-1.5 py-0.5 text-[10px] text-zinc-400">Ctrl K</kbd>
-        </button>
-        <button
-          onClick={() => setNav(nav === 'roles' ? 'chat' : 'roles')}
-          className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-sm ${
-            nav === 'roles' ? 'bg-white font-medium text-zinc-900 shadow-xs' : 'text-zinc-700 hover:bg-zinc-200/60'
-          }`}
-        >
-          <Users className="h-4 w-4 text-zinc-500" />
-          <span>职位</span>
-        </button>
-        <button
-          onClick={() => showPlaceholder('自动化')}
-          className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-sm text-zinc-500 hover:bg-zinc-200/60"
-        >
-          <Clock className="h-4 w-4 text-zinc-400" />
-          <span>自动化</span>
-        </button>
-        <button
-          onClick={() => showPlaceholder('插件')}
-          className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-sm text-zinc-500 hover:bg-zinc-200/60"
-        >
-          <Puzzle className="h-4 w-4 text-zinc-400" />
-          <span>插件</span>
-        </button>
-      </div>
+    <div className="relative z-20 flex h-full shrink-0">
+      {/* Left Icon Rail */}
+      <aside
+        aria-label="主导航栏"
+        className="flex w-[56px] shrink-0 flex-col items-center justify-between border-r border-[#E7E5E0] bg-[#F4F3EF] py-3"
+      >
+        <div className="flex flex-col items-center gap-2.5">
+          <button
+            onClick={() => go('chat')}
+            title="Agent Workbench"
+            aria-label="Agent Workbench 首页"
+            className="grid h-9 w-9 place-items-center rounded-xl bg-[#1C1917] text-[#FCFBF9] shadow-2xs transition hover:bg-[#292524]"
+          >
+            <Terminal className="h-4 w-4" />
+          </button>
 
-      {toast && (
-        <div className="mx-3 mb-2 rounded-md bg-zinc-800 px-2.5 py-1.5 text-xs text-white shadow-sm">
-          {toast}
+          <button
+            onClick={() => void newSession()}
+            title="新建任务"
+            aria-label="新建任务"
+            className="grid h-9 w-9 place-items-center rounded-xl bg-[#2563EB] text-white shadow-xs transition hover:bg-[#1D4ED8]"
+          >
+            <Plus className="h-4 w-4" />
+          </button>
+
+          <div className="my-1 h-px w-6 bg-[#E7E5E0]" />
+
+          <nav aria-label="主导航" className="flex flex-col items-center gap-1.5">
+            {navigation.map(({ id, name, icon: Icon }) => {
+              const active = nav === id;
+              return (
+                <button
+                  key={id}
+                  onClick={() => go(id)}
+                  title={name}
+                  aria-label={name}
+                  aria-current={active ? 'page' : undefined}
+                  className={`relative grid h-10 w-10 place-items-center rounded-xl transition ${
+                    active
+                      ? 'border border-[#E7E5E0] bg-white text-[#2563EB] shadow-2xs'
+                      : 'text-[#57534E] hover:bg-[#EFECE6] hover:text-[#1C1917]'
+                  }`}
+                >
+                  {active && (
+                    <span className="absolute -left-[9px] h-5 w-[3px] rounded-r-full bg-[#2563EB]" />
+                  )}
+                  <Icon className="h-[18px] w-[18px]" />
+                </button>
+              );
+            })}
+          </nav>
         </div>
-      )}
 
-      {/* Middle Scroll Area */}
-      <div className="flex-1 overflow-y-auto px-2.5 py-2">
-        {nav === 'roles' ? (
-          <div>
-            <div className="mb-2 flex items-center justify-between px-2 text-xs font-medium text-zinc-400">
-              <span>职位</span>
-              <button onClick={() => setEditingRoleId('__new__')} className="hover:text-zinc-700">
-                <FolderPlus className="h-3.5 w-3.5" />
+        <div className="flex flex-col items-center gap-1.5">
+          {nav === 'chat' && (
+            <button
+              onClick={() => setTaskDrawerOpen(!taskDrawerOpen)}
+              title={taskDrawerOpen ? '收起任务栏' : '展开任务栏'}
+              aria-label={taskDrawerOpen ? '收起任务栏' : '展开任务栏'}
+              aria-expanded={taskDrawerOpen}
+              className={`grid h-9 w-9 place-items-center rounded-xl transition ${
+                taskDrawerOpen
+                  ? 'bg-[#EFECE6] text-[#1C1917]'
+                  : 'text-[#57534E] hover:bg-[#EFECE6] hover:text-[#1C1917]'
+              }`}
+            >
+              <PanelLeft className="h-4 w-4" />
+            </button>
+          )}
+          <button
+            onClick={() => setSearchOpen(true)}
+            title="搜索 (Ctrl+K)"
+            aria-label="搜索"
+            className="grid h-9 w-9 place-items-center rounded-xl text-[#57534E] transition hover:bg-[#EFECE6] hover:text-[#1C1917]"
+          >
+            <Search className="h-4 w-4" />
+          </button>
+          <button
+            onClick={() => go('settings')}
+            title="设置"
+            aria-label="设置"
+            aria-current={nav === 'settings' ? 'page' : undefined}
+            className={`relative grid h-9 w-9 place-items-center rounded-xl transition ${
+              nav === 'settings'
+                ? 'border border-[#E7E5E0] bg-white text-[#2563EB] shadow-2xs'
+                : 'text-[#57534E] hover:bg-[#EFECE6] hover:text-[#1C1917]'
+            }`}
+          >
+            <Settings className="h-4 w-4" />
+          </button>
+        </div>
+      </aside>
+
+      {/* Collapsible Task Drawer */}
+      {nav === 'chat' && taskDrawerOpen && (
+        <aside
+          aria-label="任务列表"
+          className="flex w-[260px] shrink-0 flex-col border-r border-[#E7E5E0] bg-[#F4F3EF]/70"
+        >
+          <div className="flex h-13 shrink-0 items-center justify-between border-b border-[#E7E5E0]/80 px-3.5">
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-semibold tracking-wide text-[#1C1917]">任务</span>
+              <span className="rounded-md bg-[#EFECE6] px-1.5 py-0.5 text-[10px] font-medium text-[#57534E]">
+                {sessions.length}
+              </span>
+            </div>
+            <div className="flex items-center gap-1">
+              <button
+                onClick={() => void newSession()}
+                title="新建任务"
+                aria-label="新建任务"
+                className="rounded-lg p-1.5 text-[#57534E] hover:bg-[#EFECE6] hover:text-[#1C1917]"
+              >
+                <Plus className="h-3.5 w-3.5" />
+              </button>
+              <button
+                onClick={() => setTaskDrawerOpen(false)}
+                title="收起任务栏"
+                aria-label="收起任务栏"
+                className="rounded-lg p-1.5 text-[#57534E] hover:bg-[#EFECE6] hover:text-[#1C1917]"
+              >
+                <PanelLeftClose className="h-3.5 w-3.5" />
               </button>
             </div>
-            <div className="space-y-1">
-              {roles.map((r) => (
-                <button
-                  key={r.id}
-                  onClick={() => setEditingRoleId(r.id)}
-                  className="flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-left hover:bg-zinc-200/60"
+          </div>
+
+          <button
+            onClick={() => setSearchOpen(true)}
+            className="mx-3 mt-2.5 flex items-center justify-between rounded-xl border border-[#E7E5E0] bg-white/80 px-3 py-1.5 text-xs text-[#78716C] transition hover:border-[#D6D3CC] hover:text-[#1C1917]"
+          >
+            <span className="flex items-center gap-1.5">
+              <Search className="h-3.5 w-3.5" />
+              <span>搜索任务…</span>
+            </span>
+            <kbd className="rounded border border-[#E7E5E0] bg-[#FAF9F6] px-1.5 py-0.5 text-[10px] text-[#78716C]">
+              Ctrl K
+            </kbd>
+          </button>
+
+          <div className="flex-1 space-y-1 overflow-y-auto px-2.5 py-2.5">
+            {sessions.length === 0 && (
+              <p className="px-2 py-6 text-center text-xs text-[#78716C]">暂无任务，点击左上角 + 开始</p>
+            )}
+            {sessions.map((task) => {
+              const isActive = task.id === activeSessionId;
+              const isRunning = Boolean(runningSessions[task.id]);
+              const isError = Boolean(errorSessions[task.id]) && !isRunning;
+              return (
+                <div
+                  key={task.id}
+                  className={`group flex items-center gap-1.5 rounded-xl border px-2.5 py-2 transition ${
+                    isActive
+                      ? 'border-[#E7E5E0] bg-white text-[#1C1917] shadow-[0_1px_2px_rgba(28,25,23,0.04)]'
+                      : 'border-transparent text-[#57534E] hover:bg-[#EFECE6]/80 hover:text-[#1C1917]'
+                  }`}
                 >
-                  <RoleAvatarSvg avatar={r.avatar} size={28} />
-                  <div className="min-w-0 flex-1">
-                    <div className="truncate text-xs font-medium text-zinc-800">{r.name}</div>
-                    <div className="truncate text-[11px] text-zinc-400">{r.summary}</div>
-                  </div>
-                </button>
-              ))}
-            </div>
-          </div>
-        ) : (
-          <div className="space-y-4">
-            {activeList.length > 0 && (
-              <div>
-                <div className="mb-1 px-2 text-[11px] font-medium text-zinc-400">进行中</div>
-                <div className="space-y-0.5">
-                  {activeList.map((s) => (
-                    <div
-                      key={s.id}
-                      onClick={() => void selectSession(s.id)}
-                      className={`group flex cursor-pointer items-center justify-between rounded-lg px-2.5 py-1.5 text-xs ${
-                        activeSessionId === s.id
-                          ? 'bg-white font-medium text-zinc-900 shadow-xs'
-                          : 'text-zinc-600 hover:bg-zinc-200/60'
+                  <button
+                    onClick={() => void openSession(task.id)}
+                    title={task.title}
+                    aria-current={isActive ? 'true' : undefined}
+                    className="flex min-w-0 flex-1 items-start gap-2 text-left"
+                  >
+                    <span
+                      className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${
+                        isRunning
+                          ? 'animate-pulse bg-[#2563EB]'
+                          : isError
+                          ? 'bg-[#BE123C]'
+                          : isActive
+                          ? 'bg-[#1C1917]'
+                          : 'bg-[#D6D3CC]'
                       }`}
-                    >
-                      <span className="flex min-w-0 items-center gap-1.5">
-                        {runningSessions[s.id] && <span className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-emerald-500" />}
-                        {errorSessions[s.id] && !runningSessions[s.id] && <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-rose-500" />}
-                        <span className="truncate">{s.title}</span>
+                    />
+                    <span className="min-w-0 flex-1">
+                      <span className={`block truncate text-xs ${isActive ? 'font-semibold text-[#1C1917]' : 'font-medium'}`}>
+                        {task.title}
                       </span>
-                      <button
-                        onClick={(e) => void handleDeleteSession(e, s.id)}
-                        className="hidden shrink-0 text-zinc-400 hover:text-rose-500 group-hover:block"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                  ))}
+                      <span className="mt-0.5 block truncate text-[10.5px] text-[#78716C]">
+                        {pathBasename(task.projectPath)}
+                      </span>
+                    </span>
+                  </button>
+                  <button
+                    disabled={isRunning}
+                    onClick={() => void remove(task.id)}
+                    aria-label={'删除 ' + task.title}
+                    className="shrink-0 rounded-lg p-1 text-[#A8A29E] opacity-0 transition hover:bg-[#FAF9F6] hover:text-[#BE123C] group-hover:opacity-100 disabled:pointer-events-none disabled:opacity-20"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
                 </div>
-              </div>
-            )}
-
-            {endedList.length > 0 && (
-              <div>
-                <div className="mb-1 px-2 text-[11px] font-medium text-zinc-400">已结束</div>
-                <div className="space-y-0.5">
-                  {endedList.map((s) => (
-                    <div
-                      key={s.id}
-                      onClick={() => void selectSession(s.id)}
-                      className={`group flex cursor-pointer items-center justify-between rounded-lg px-2.5 py-1.5 text-xs ${
-                        activeSessionId === s.id
-                          ? 'bg-white font-medium text-zinc-900 shadow-xs'
-                          : 'text-zinc-600 hover:bg-zinc-200/60'
-                      }`}
-                    >
-                      <span className="truncate">{s.title}</span>
-                      <button
-                        onClick={(e) => void handleDeleteSession(e, s.id)}
-                        className="hidden shrink-0 text-zinc-400 hover:text-rose-500 group-hover:block"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
+              );
+            })}
           </div>
-        )}
-      </div>
 
-      {/* Bottom Settings */}
-      <div className="border-t border-zinc-200/70 p-2.5">
-        <button
-          onClick={() => setNav(nav === 'settings' ? 'chat' : 'settings')}
-          className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-sm ${
-            nav === 'settings' ? 'bg-white font-medium text-zinc-900 shadow-xs' : 'text-zinc-600 hover:bg-zinc-200/60'
-          }`}
-        >
-          <Settings className="h-4 w-4 text-zinc-500" />
-          <span>设置</span>
-        </button>
-      </div>
-    </aside>
+          {error && (
+            <div role="alert" className="mx-3 mb-3 rounded-xl border border-[#FECDD3] bg-[#FFF1F2] p-2.5 text-xs text-[#BE123C]">
+              {error}
+            </div>
+          )}
+        </aside>
+      )}
+    </div>
   );
-};
+}

@@ -19,12 +19,30 @@ const ALLOWED_ORIGINS = new Set([
 
 export class SecurityManager {
   public readonly token: string;
+  public readonly internalToken = crypto.randomBytes(24).toString('hex');
   private readonly sseTickets = new Map<string, number>();
+  private desktopHost?: string;
+
+  bindDesktopPort(port: number): void {
+    this.desktopHost = `127.0.0.1:${port}`;
+  }
 
   constructor(tmpDir: string, fixedToken?: string) {
-    this.token = fixedToken || process.env.WORKBENCH_TOKEN || crypto.randomBytes(24).toString('hex');
     fs.mkdirSync(tmpDir, { recursive: true });
-    fs.writeFileSync(path.join(tmpDir, 'session-token.txt'), this.token, 'utf8');
+    const tokenFile = path.join(tmpDir, 'session-token.txt');
+    const configured = fixedToken || process.env.WORKBENCH_TOKEN;
+    if (configured) {
+      this.token = configured;
+      fs.writeFileSync(tokenFile, configured, { encoding: 'utf8', mode: 0o600 });
+      return;
+    }
+    try {
+      fs.writeFileSync(tokenFile, crypto.randomBytes(24).toString('hex'), { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+    }
+    this.token = fs.readFileSync(tokenFile, 'utf8').trim();
+    if (!this.token) throw new Error('Workbench token file is empty');
   }
 
   issueSseTicket(): string {
@@ -48,12 +66,12 @@ export class SecurityManager {
   middleware() {
     return async (c: Context, next: Next) => {
       const host = c.req.header('host');
-      if (host && !ALLOWED_HOSTS.has(host)) {
+      if (this.desktopHost ? host !== this.desktopHost : host && !ALLOWED_HOSTS.has(host)) {
         return c.json({ error: 'Forbidden Host' }, 403);
       }
 
       const origin = c.req.header('origin');
-      if (origin && !ALLOWED_ORIGINS.has(origin)) {
+      if (origin && (this.desktopHost ? origin !== `http://${this.desktopHost}` : !ALLOWED_ORIGINS.has(origin))) {
         return c.json({ error: 'Forbidden Origin' }, 403);
       }
 
@@ -76,7 +94,8 @@ export class SecurityManager {
       }
 
       const token = c.req.header('x-workbench-token');
-      if (token !== this.token) {
+      const validInternalToken = reqPath === '/api/internal/delegate' && token === this.internalToken;
+      if (token !== this.token && !validInternalToken) {
         return c.json({ error: 'Invalid X-Workbench-Token' }, 403);
       }
 

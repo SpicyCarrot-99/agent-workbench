@@ -3,12 +3,15 @@ import path from 'node:path';
 import type {
   AgentRun,
   CLIAdapterConfig,
+  CliEngineId,
   ContextSnapshot,
   Message,
+  ModelOption,
   RecentProject,
   Role,
   Session,
   SessionStateHydration,
+  TeamHandoff,
   Turn
 } from '@workbench/shared';
 import { createBuiltinRoles } from '@workbench/shared';
@@ -227,11 +230,8 @@ export class WorkbenchRepo {
     }
   }
 
-  updateMessageContent(id: string, content: string, linkedRunIds?: string[]): void {
-    const row = this.db.prepare('SELECT * FROM messages WHERE id = ?').get(id) as any;
-    if (!row) return;
-    const nextLinks = linkedRunIds ? JSON.stringify(linkedRunIds) : row.linked_run_ids_json;
-    this.db.prepare('UPDATE messages SET content = ?, linked_run_ids_json = ? WHERE id = ?').run(content, nextLinks, id);
+  updateMessageContent(id: string, content: string): void {
+    this.db.prepare('UPDATE messages SET content = ? WHERE id = ?').run(content, id);
     if (this.wdb.ftsEnabled) {
       this.db.prepare('UPDATE search_index SET body = ? WHERE source_id = ? AND source_type = ?').run(content, id, 'message');
     }
@@ -242,6 +242,13 @@ export class WorkbenchRepo {
   }
 
   // ---- AgentRuns ----
+  findAssistantMessageId(sessionId: string, turnId: string): string | undefined {
+    const row = this.db.prepare(`
+      SELECT id FROM messages WHERE session_id = ? AND turn_id = ? AND role = 'assistant' ORDER BY created_at DESC LIMIT 1
+    `).get(sessionId, turnId);
+    return row?.id as string | undefined;
+  }
+
   listRuns(sessionId: string): AgentRun[] {
     const rows = this.db.prepare('SELECT * FROM agent_runs WHERE session_id = ? ORDER BY started_at ASC').all(sessionId) as any[];
     return rows.map(mapRun);
@@ -252,15 +259,33 @@ export class WorkbenchRepo {
     return row ? mapRun(row) : null;
   }
 
-  createRun(run: AgentRun): void {
+  createRun(run: AgentRun, assistantMessageId?: string): void {
+    this.db.exec('SAVEPOINT create_agent_run');
+    try {
+      this.insertRun(run);
+      if (assistantMessageId) {
+        const { changes } = this.db.prepare(`
+          UPDATE messages SET linked_run_ids_json = json_insert(linked_run_ids_json, '$[#]', ?)
+          WHERE id = ? AND session_id = ? AND turn_id = ? AND role = 'assistant'
+        `).run(run.id, assistantMessageId, run.sessionId, run.turnId);
+        if (!changes) throw new Error('Assistant message not found for run');
+      }
+      this.db.exec('RELEASE create_agent_run');
+    } catch (err) {
+      this.db.exec('ROLLBACK TO create_agent_run; RELEASE create_agent_run');
+      throw err;
+    }
+  }
+
+  private insertRun(run: AgentRun): void {
     this.db.prepare(`
-      INSERT INTO agent_runs (id, session_id, turn_id, parent_run_id, depth, batch_index, role_id, role_name_snapshot, permission_snapshot, cli_engine, model, task_instruction, status, live_activity, final_summary, changed_files_json, log_file_path, input_tokens, output_tokens, cost_usd, tokens_per_sec, exit_code, error_message, started_at, finished_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO agent_runs (id, session_id, turn_id, parent_run_id, depth, batch_index, role_id, role_name_snapshot, permission_snapshot, cli_engine, model, task_instruction, status, live_activity, final_summary, changed_files_json, worktree_json, log_file_path, input_tokens, output_tokens, cost_usd, tokens_per_sec, exit_code, error_message, started_at, finished_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       run.id, run.sessionId, run.turnId, run.parentRunId ?? null, run.depth, run.batchIndex,
       run.roleId ?? null, run.roleNameSnapshot, run.permissionSnapshot, run.cliEngine, run.model,
       run.taskInstruction, run.status, run.liveActivity ?? null, run.finalSummary,
-      JSON.stringify(run.changedFiles), run.logFilePath, run.inputTokens, run.outputTokens,
+      JSON.stringify(run.changedFiles), run.worktree ? JSON.stringify(run.worktree) : null, run.logFilePath, run.inputTokens, run.outputTokens,
       run.costUsd ?? null, run.tokensPerSec ?? null, run.exitCode ?? null, run.errorMessage ?? null,
       run.startedAt, run.finishedAt ?? null
     );
@@ -272,12 +297,12 @@ export class WorkbenchRepo {
     const u: AgentRun = { ...existing, ...patch };
     this.db.prepare(`
       UPDATE agent_runs SET
-        status=?, live_activity=?, final_summary=?, changed_files_json=?,
+        status=?, live_activity=?, final_summary=?, changed_files_json=?, worktree_json=?,
         input_tokens=?, output_tokens=?, cost_usd=?, tokens_per_sec=?,
         exit_code=?, error_message=?, finished_at=?
       WHERE id=?
     `).run(
-      u.status, u.liveActivity ?? null, u.finalSummary, JSON.stringify(u.changedFiles),
+      u.status, u.liveActivity ?? null, u.finalSummary, JSON.stringify(u.changedFiles), u.worktree ? JSON.stringify(u.worktree) : null,
       u.inputTokens, u.outputTokens, u.costUsd ?? null, u.tokensPerSec ?? null,
       u.exitCode ?? null, u.errorMessage ?? null, u.finishedAt ?? null, id
     );
@@ -311,6 +336,40 @@ export class WorkbenchRepo {
     };
   }
 
+  // ---- Team Handoffs ----
+  listHandoffs(sessionId: string): TeamHandoff[] {
+    const rows = this.db.prepare('SELECT * FROM team_handoffs WHERE session_id = ? ORDER BY sequence ASC, created_at ASC').all(sessionId) as any[];
+    return rows.map(mapHandoff);
+  }
+
+  createHandoff(h: TeamHandoff): void {
+    this.db.prepare(`
+      INSERT INTO team_handoffs (id, session_id, turn_id, round, sequence, from_role, to_role, source_run_id, target_run_id, summary, status, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      h.id, h.sessionId, h.turnId, h.round, h.sequence,
+      h.fromRole, h.toRole, h.sourceRunId ?? null, h.targetRunId ?? null,
+      h.summary, h.status, h.createdAt
+    );
+  }
+
+  updateHandoff(id: string, patch: Partial<TeamHandoff>): TeamHandoff | null {
+    const row = this.db.prepare('SELECT * FROM team_handoffs WHERE id = ?').get(id) as any;
+    if (!row) return null;
+    const u: TeamHandoff = { ...mapHandoff(row), ...patch, id };
+    this.db.prepare(`
+      UPDATE team_handoffs SET target_run_id = ?, summary = ?, status = ? WHERE id = ?
+    `).run(u.targetRunId ?? null, u.summary, u.status, id);
+    return u;
+  }
+
+  cancelTurnHandoffs(turnId: string): TeamHandoff[] {
+    const rows = this.db.prepare(`SELECT * FROM team_handoffs WHERE turn_id = ? AND status = 'delivered'`).all(turnId) as any[];
+    if (rows.length === 0) return [];
+    this.db.prepare(`UPDATE team_handoffs SET status = 'cancelled' WHERE turn_id = ? AND status = 'delivered'`).run(turnId);
+    return rows.map((r) => ({ ...mapHandoff(r), status: 'cancelled' as const }));
+  }
+
   getSessionState(sessionId: string): SessionStateHydration | null {
     const session = this.getSession(sessionId);
     if (!session) return null;
@@ -318,6 +377,7 @@ export class WorkbenchRepo {
       session,
       messages: this.listMessages(sessionId),
       runs: this.listRuns(sessionId),
+      handoffs: this.listHandoffs(sessionId),
       activeTurn: this.getActiveTurn(sessionId),
       snapshot: this.getSnapshot(session.activeSnapshotId)
     };
@@ -342,14 +402,17 @@ export class WorkbenchRepo {
       UPDATE cli_adapters SET
         enabled=?, executable_path=?, invocation_type=?, default_model=?,
         available_models_json=?, extra_args_json=?, timeout_ms=?,
-        detected_version=?, auth_status=?, sandbox_supported=?, last_health_check_at=?
+        detected_version=?, auth_status=?, sandbox_supported=?, last_health_check_at=?,
+        catalog_source=?, catalog_updated_at=?, catalog_version=?, catalog_error=?
       WHERE engine_id=?
     `).run(
       u.enabled ? 1 : 0, u.executablePath, u.invocationType, u.defaultModel,
       JSON.stringify(u.availableModels), JSON.stringify(u.extraArgs), u.timeoutMs,
       u.detectedVersion ?? null, u.authStatus,
       u.sandboxSupported == null ? null : (u.sandboxSupported ? 1 : 0),
-      u.lastHealthCheckAt ?? null, engineId
+      u.lastHealthCheckAt ?? null,
+      u.catalogSource ?? null, u.catalogUpdatedAt ?? null, u.catalogVersion ?? null, u.catalogError ?? null,
+      engineId
     );
     return u;
   }
@@ -498,6 +561,7 @@ function mapRun(r: any): AgentRun {
     liveActivity: r.live_activity ?? undefined,
     finalSummary: r.final_summary,
     changedFiles: JSON.parse(r.changed_files_json || '[]'),
+    worktree: r.worktree_json ? JSON.parse(r.worktree_json) : undefined,
     logFilePath: r.log_file_path,
     inputTokens: r.input_tokens,
     outputTokens: r.output_tokens,
@@ -510,7 +574,62 @@ function mapRun(r: any): AgentRun {
   };
 }
 
+export function mergeAdapterModels(existing: ModelOption[], discovered: ModelOption[], engineId: CliEngineId): ModelOption[] {
+  const prevMap = new Map(existing.map((m) => [m.id, m]));
+  const result: ModelOption[] = [];
+  const seen = new Set<string>();
+  const add = (m: ModelOption) => {
+    if (seen.has(m.id)) return;
+    seen.add(m.id);
+    const prev = prevMap.get(m.id);
+    result.push({
+      ...m,
+      verified: m.verified ?? prev?.verified,
+      verifiedAt: m.verifiedAt ?? prev?.verifiedAt,
+      lastError: m.lastError ?? prev?.lastError
+    });
+  };
+  const autoOpt = prevMap.get('auto') ?? {
+    id: 'auto',
+    label: engineId === 'codex' ? '自动（Codex CLI 默认）' : '自动（CLI 默认）',
+    contextLimitTokens: engineId === 'gemini' ? 1048576 : engineId === 'agy' ? 750000 : 200000,
+    source: 'preset' as const
+  };
+  if (engineId !== 'mock') add(autoOpt);
+  for (const m of existing) {
+    if (m.source === 'custom') add(m);
+  }
+  for (const m of discovered) add(m);
+  return result;
+}
+
+function mapHandoff(r: any): TeamHandoff {
+  return {
+    id: r.id,
+    sessionId: r.session_id,
+    turnId: r.turn_id,
+    round: r.round,
+    sequence: r.sequence,
+    fromRole: r.from_role,
+    toRole: r.to_role,
+    sourceRunId: r.source_run_id ?? undefined,
+    targetRunId: r.target_run_id ?? undefined,
+    summary: r.summary,
+    status: r.status,
+    createdAt: r.created_at
+  };
+}
+
 function mapAdapter(r: any): CLIAdapterConfig {
+  const availableModels: ModelOption[] = JSON.parse(r.available_models_json || '[]');
+  if (r.engine_id !== 'mock' && !availableModels.some((model) => model.id === 'auto')) {
+    availableModels.unshift({
+      id: 'auto',
+      label: r.engine_id === 'codex' ? '自动（Codex CLI 默认）' : '自动（CLI 默认）',
+      contextLimitTokens: r.engine_id === 'gemini' ? 1048576 : r.engine_id === 'agy' ? 750000 : 200000,
+      source: 'preset'
+    });
+  }
   return {
     engineId: r.engine_id,
     displayName: r.display_name,
@@ -518,12 +637,16 @@ function mapAdapter(r: any): CLIAdapterConfig {
     executablePath: r.executable_path,
     invocationType: r.invocation_type,
     defaultModel: r.default_model,
-    availableModels: JSON.parse(r.available_models_json || '[]'),
+    availableModels,
     extraArgs: JSON.parse(r.extra_args_json || '[]'),
     timeoutMs: r.timeout_ms,
     detectedVersion: r.detected_version ?? undefined,
     authStatus: r.auth_status,
     sandboxSupported: r.sandbox_supported == null ? undefined : Boolean(r.sandbox_supported),
-    lastHealthCheckAt: r.last_health_check_at ?? undefined
+    lastHealthCheckAt: r.last_health_check_at ?? undefined,
+    catalogSource: r.catalog_source ?? undefined,
+    catalogUpdatedAt: r.catalog_updated_at ?? undefined,
+    catalogVersion: r.catalog_version ?? undefined,
+    catalogError: r.catalog_error ?? undefined
   };
 }

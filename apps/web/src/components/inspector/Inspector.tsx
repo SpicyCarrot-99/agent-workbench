@@ -1,149 +1,164 @@
-import React, { useState } from 'react';
-import { Folder, FolderOpen, GitBranch, Laptop, Terminal } from 'lucide-react';
+import { useState } from 'react';
+import { Folder, FolderOpen, GitBranch, Layers, Terminal } from 'lucide-react';
 import { apiFetch } from '../../lib/api.js';
 import { useWorkbenchStore } from '../../stores/workbenchStore.js';
 
-export const Inspector: React.FC = () => {
-  const { activeSession, recentProjects, inspectorOpen, compactSession, tokensEstimated } = useWorkbenchStore();
-  const [editingPath, setEditingPath] = useState(false);
-  const [pathInput, setPathInput] = useState('');
+export function Inspector() {
+  const { activeSession, runs, handoffs, setNav, inspectorOpen, compactSession, tokensEstimated } = useWorkbenchStore();
   const [compacting, setCompacting] = useState(false);
-
+  const [error, setError] = useState('');
   if (!inspectorOpen || !activeSession) return null;
 
-  const pct = activeSession.contextLimitTokens > 0
-    ? Math.min(100, Math.round((activeSession.contextUsedTokens / activeSession.contextLimitTokens) * 100))
-    : 0;
+  const {
+    projectPath,
+    primaryCliEngine,
+    primaryModel,
+    approvalMode,
+    gitBranch,
+    contextUsedTokens,
+    contextLimitTokens
+  } = activeSession;
+  const pct = contextLimitTokens ? Math.min(100, Math.round((contextUsedTokens / contextLimitTokens) * 100)) : 0;
+  const format = (n: number) => (n >= 1000 ? (n / 1000).toFixed(1) + 'k' : String(n));
 
-  const formatK = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
-
-  const handleSavePath = async (nextPath: string) => {
-    if (!nextPath.trim()) return;
-    const res = await apiFetch('/api/sessions/' + activeSession.id, {
-      method: 'PATCH',
-      body: JSON.stringify({ projectPath: nextPath.trim() })
-    });
-    useWorkbenchStore.setState({ activeSession: res.session });
-    setEditingPath(false);
-  };
-
-  const handleOpenExplorer = async () => {
-    await apiFetch('/api/fs/open-explorer', {
-      method: 'POST',
-      body: JSON.stringify({ path: activeSession.projectPath })
-    });
-  };
-
-  const handleCompact = async () => {
+  async function compact() {
     setCompacting(true);
+    setError('');
     try {
       await compactSession();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
     } finally {
       setCompacting(false);
     }
-  };
+  }
+
+  async function openFolder() {
+    try {
+      await apiFetch('/api/fs/open-explorer', { method: 'POST', body: JSON.stringify({ path: projectPath }) });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  const approvalLabel =
+    approvalMode === 'bypass' ? '跳过权限确认' : approvalMode === 'interactive' ? '单步审批' : '常规确认';
 
   return (
-    <aside className="flex h-full w-[280px] shrink-0 flex-col gap-5 border-l border-zinc-200/80 bg-white p-4 text-xs">
-      {/* Environment Card */}
-      <div>
-        <div className="mb-3 font-medium text-zinc-400">环境</div>
-        <div className="space-y-2.5 text-zinc-700">
-          <div className="flex items-center gap-2.5">
-            <Terminal className="h-4 w-4 text-orange-500" />
-            <span className="font-medium capitalize">{activeSession.primaryCliEngine}</span>
-          </div>
-          <div className="flex items-center gap-2.5">
-            <Laptop className="h-4 w-4 text-zinc-400" />
-            <span>本机</span>
-          </div>
-          <div className="space-y-1">
-            <div className="flex items-center justify-between gap-2">
-              <button
-                onClick={() => {
-                  setPathInput(activeSession.projectPath);
-                  setEditingPath(!editingPath);
-                }}
-                className="flex min-w-0 items-center gap-2 text-left hover:text-zinc-900"
-                title="点击切换项目目录"
-              >
-                <Folder className="h-4 w-4 shrink-0 text-zinc-400" />
-                <span className="truncate text-zinc-600">{activeSession.projectPath}</span>
-              </button>
-              <button
-                onClick={() => void handleOpenExplorer()}
-                className="shrink-0 rounded p-1 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700"
-                title="在资源管理器中打开"
-              >
-                <FolderOpen className="h-3.5 w-3.5" />
-              </button>
-            </div>
-            {editingPath && (
-              <div className="mt-1.5 space-y-1.5 rounded-lg border border-zinc-200 bg-zinc-50 p-2">
-                <input
-                  value={pathInput}
-                  onChange={(e) => setPathInput(e.target.value)}
-                  onKeyDown={(e) => e.key === 'Enter' && void handleSavePath(pathInput)}
-                  className="w-full rounded border border-zinc-200 bg-white px-2 py-1 text-xs outline-none focus:border-zinc-400"
-                  placeholder="输入本机项目绝对路径..."
-                />
-                {recentProjects.length > 0 && (
-                  <div className="space-y-0.5">
-                    <div className="text-[10px] text-zinc-400">最近使用</div>
-                    {recentProjects.map((p) => (
-                      <button
-                        key={p.path}
-                        onClick={() => void handleSavePath(p.path)}
-                        className="block w-full truncate rounded px-1.5 py-0.5 text-left text-[11px] text-zinc-600 hover:bg-zinc-200/70"
-                      >
-                        {p.name} · {p.path}
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
-          <div className="flex items-center justify-between">
-            <span className="flex items-center gap-2.5 text-zinc-600">
-              <GitBranch className="h-4 w-4 text-zinc-400" />
-              <span className="truncate">{activeSession.gitBranch || '非 Git 目录'}</span>
-            </span>
-            <span className="rounded bg-zinc-100 px-1.5 py-0.5 text-[10px] text-zinc-400" title="Git Worktree 隔离将在 P1 开放">
-              工作树
-            </span>
-          </div>
-        </div>
+    <aside
+      aria-label="任务环境检查器"
+      className="hidden w-[296px] shrink-0 flex-col gap-3 overflow-y-auto border-l border-[#E7E5E0] bg-[#F4F3EF]/60 p-3.5 lg:flex"
+    >
+      <div className="px-0.5 text-[11px] font-semibold tracking-wider text-[#78716C] uppercase">
+        任务环境
       </div>
 
-      <div className="h-px bg-zinc-100" />
-
-      {/* Context Card */}
-      <div>
-        <div className="mb-3 flex items-center justify-between">
-          <span className="font-medium text-zinc-400">上下文</span>
+      {/* Workspace Card */}
+      <section className="space-y-2.5 rounded-xl border border-[#E7E5E0] bg-white p-3.5 shadow-[0_1px_2px_rgba(28,25,23,0.03)]">
+        <div className="flex items-center justify-between">
+          <span className="text-[11px] font-medium text-[#78716C]">工作区目录</span>
           <button
-            onClick={() => void handleCompact()}
-            disabled={compacting}
-            className="rounded-md border border-zinc-200 bg-white px-2.5 py-1 text-[11px] font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-50"
+            onClick={() => void openFolder()}
+            aria-label="在资源管理器中打开"
+            title="在资源管理器中打开"
+            className="rounded-lg p-1 text-[#57534E] hover:bg-[#F4F3EF] hover:text-[#1C1917]"
           >
-            {compacting ? '压缩中...' : '压缩'}
+            <FolderOpen className="h-3.5 w-3.5" />
           </button>
         </div>
-        <div className="mb-1.5 flex items-center justify-between text-zinc-600">
-          <span>已使用 {pct}%</span>
-          <span className="tabular-nums text-zinc-400">
-            {tokensEstimated ? '~' : ''}
-            {formatK(activeSession.contextUsedTokens)} / {formatK(activeSession.contextLimitTokens)}
+        <button
+          onClick={() => setNav('projects')}
+          title={projectPath}
+          className="flex w-full items-center gap-2 rounded-lg border border-[#EFECE6] bg-[#FAF9F6] px-2.5 py-2 text-left text-xs text-[#1C1917] transition hover:border-[#D6D3CC]"
+        >
+          <Folder className="h-3.5 w-3.5 shrink-0 text-[#2563EB]" />
+          <span className="truncate font-mono text-[11px]">{projectPath || '未选择项目'}</span>
+        </button>
+        <div className="flex items-center gap-1.5 text-xs text-[#57534E]">
+          <GitBranch className="h-3.5 w-3.5 shrink-0 text-[#78716C]" />
+          <span className="truncate">{gitBranch || '非 Git 目录'}</span>
+        </div>
+      </section>
+
+      {/* Engine & Mode Card */}
+      <section className="space-y-2 rounded-xl border border-[#E7E5E0] bg-white p-3.5 shadow-[0_1px_2px_rgba(28,25,23,0.03)]">
+        <span className="block text-[11px] font-medium text-[#78716C]">当前主控配置</span>
+        <div className="flex items-center justify-between text-xs">
+          <span className="flex items-center gap-1.5 text-[#57534E]">
+            <Terminal className="h-3.5 w-3.5 text-[#78716C]" />
+            引擎
+          </span>
+          <span className="font-medium text-[#1C1917] capitalize">{primaryCliEngine}</span>
+        </div>
+        <div className="flex items-center justify-between text-xs">
+          <span className="text-[#57534E]">模型</span>
+          <span className="max-w-[160px] truncate rounded-md border border-[#E7E5E0] bg-[#FAF9F6] px-1.5 py-0.5 font-mono text-[11px] text-[#1C1917]">
+            {primaryModel === 'auto' ? 'CLI 默认 (auto)' : primaryModel}
           </span>
         </div>
-        <div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-100">
+        <div className="flex items-center justify-between text-xs">
+          <span className="text-[#57534E]">审批模式</span>
+          <span
+            className={`rounded-md px-1.5 py-0.5 text-[11px] font-medium ${
+              approvalMode === 'bypass'
+                ? 'bg-[#FFFBEB] text-[#B45309]'
+                : 'bg-[#F4F3EF] text-[#57534E]'
+            }`}
+          >
+            {approvalLabel}
+          </span>
+        </div>
+      </section>
+
+      {/* Context Usage Card */}
+      <section className="space-y-2.5 rounded-xl border border-[#E7E5E0] bg-white p-3.5 shadow-[0_1px_2px_rgba(28,25,23,0.03)]">
+        <div className="flex items-center justify-between text-xs">
+          <span className="text-[11px] font-medium text-[#78716C]">上下文用量</span>
+          <span className="font-mono text-[11px] font-medium text-[#1C1917]">{pct}%</span>
+        </div>
+        <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#EFECE6]">
           <div
-            className={`h-full rounded-full transition-all ${pct > 80 ? 'bg-amber-500' : 'bg-zinc-800'}`}
+            className={`h-full rounded-full transition-all ${pct >= 80 ? 'bg-[#D97706]' : 'bg-[#2563EB]'}`}
             style={{ width: `${pct}%` }}
           />
         </div>
-      </div>
+        <div className="flex items-center justify-between text-[11px] text-[#78716C]">
+          <span>
+            {(tokensEstimated ? '~' : '') + format(contextUsedTokens)} / {format(contextLimitTokens)}
+          </span>
+          <button
+            disabled={compacting}
+            onClick={() => void compact()}
+            className="rounded-lg border border-[#E7E5E0] bg-[#FAF9F6] px-2 py-1 text-[11px] font-medium text-[#1C1917] transition hover:border-[#D6D3CC] hover:bg-[#EFECE6] disabled:opacity-50"
+          >
+            {compacting ? '压缩中…' : '压缩上下文'}
+          </button>
+        </div>
+      </section>
+
+      {/* Team Collaboration Stats */}
+      <section className="space-y-2 rounded-xl border border-[#E7E5E0] bg-white p-3.5 shadow-[0_1px_2px_rgba(28,25,23,0.03)]">
+        <div className="flex items-center gap-1.5 text-[11px] font-medium text-[#78716C]">
+          <Layers className="h-3.5 w-3.5" />
+          <span>团队协作追踪</span>
+        </div>
+        <div className="grid grid-cols-2 gap-2">
+          <div className="rounded-lg border border-[#EFECE6] bg-[#FAF9F6] px-2.5 py-2">
+            <div className="text-[10.5px] text-[#78716C]">子任务执行</div>
+            <div className="mt-0.5 text-sm font-semibold text-[#1C1917]">{runs.length}</div>
+          </div>
+          <div className="rounded-lg border border-[#EFECE6] bg-[#FAF9F6] px-2.5 py-2">
+            <div className="text-[10.5px] text-[#78716C]">交接次数</div>
+            <div className="mt-0.5 text-sm font-semibold text-[#1C1917]">{handoffs.length}</div>
+          </div>
+        </div>
+      </section>
+
+      {error && (
+        <p role="alert" className="rounded-xl border border-[#FECDD3] bg-[#FFF1F2] p-2.5 text-xs text-[#BE123C]">
+          {error}
+        </p>
+      )}
     </aside>
   );
-};
+}

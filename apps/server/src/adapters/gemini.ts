@@ -1,7 +1,40 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import type { ModelOption } from '@workbench/shared';
 import type { AdapterProbeResult, CliAdapter, CliRunRequest, CliRunResult, NormalizedEvent } from './types.js';
 import { captureGitStatusMap, collectChangedFiles, killProcessTree, resolveWindowsCli, runQuickCommand, spawnLineProcess } from './win-proc.js';
+
+export function parseGeminiModelsOutput(stdout: string, now = new Date().toISOString()): ModelOption[] {
+  const models: ModelOption[] = [];
+  let current: ModelOption | null = null;
+  for (const raw of stdout.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line || line === 'Available Gemini Models:') continue;
+    const header = line.match(/^([a-z0-9._-]+)\s+\((.+)\)$/i);
+    if (header) {
+      const id = header[1].trim();
+      if (id === 'auto') {
+        current = null;
+        continue;
+      }
+      current = {
+        id,
+        label: header[2].trim() || id,
+        contextLimitTokens: 1048576,
+        source: 'cli',
+        updatedAt: now
+      };
+      models.push(current);
+      continue;
+    }
+    const ctx = line.match(/Context limit:\s*([\d,]+)\s*input tokens/i);
+    if (ctx && current) {
+      const n = Number.parseInt(ctx[1].replace(/,/g, ''), 10);
+      if (Number.isFinite(n) && n > 0) current.contextLimitTokens = n;
+    }
+  }
+  return models;
+}
 
 export class GeminiAdapter implements CliAdapter {
   readonly engineId = 'gemini' as const;
@@ -22,6 +55,14 @@ export class GeminiAdapter implements CliAdapter {
     };
   }
 
+  async listModels(executableOverride?: string): Promise<ModelOption[]> {
+    const bin = resolveWindowsCli('gemini', executableOverride);
+    if (!bin) throw new Error('Gemini CLI 未安装');
+    const res = await runQuickCommand(bin.command, [...bin.prefixArgs, '--list-models'], undefined, 8000);
+    if (res.code !== 0) throw new Error(res.stderr.trim() || `gemini --list-models 失败 (${res.code})`);
+    return parseGeminiModelsOutput(res.stdout);
+  }
+
   async run(req: CliRunRequest, emit: (ev: NormalizedEvent) => void, abortSignal: AbortSignal): Promise<CliRunResult> {
     const bin = resolveWindowsCli('gemini', req.executableOverride);
     if (!bin) {
@@ -33,9 +74,9 @@ export class GeminiAdapter implements CliAdapter {
       ...bin.prefixArgs,
       '-p', 'Follow the instructions provided on stdin.',
       '-o', 'stream-json',
-      '--skip-trust',
-      '-m', req.model
+      '--skip-trust'
     ];
+    if (req.model && req.model !== 'auto') args.push('-m', req.model);
     if (req.resumeSessionId) args.push('-r', req.resumeSessionId);
     if (req.permission === 'readonly') {
       args.push('--approval-mode', 'plan');
@@ -44,7 +85,7 @@ export class GeminiAdapter implements CliAdapter {
     } else {
       args.push('--approval-mode', 'auto_edit');
     }
-    if (req.extraArgs?.length) args.push(...req.extraArgs);
+    if (req.permission === 'readwrite' && req.extraArgs?.length) args.push(...req.extraArgs);
 
     const fullPrompt = req.systemPrompt
       ? `<role_instructions>\n${req.systemPrompt}\n</role_instructions>\n\n${req.prompt}`

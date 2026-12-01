@@ -1,4 +1,4 @@
-import type { ApprovalMode, AuthStatus, ChangedFileStat, CliEngineId, EffortLevel, RolePermission } from '@workbench/shared';
+import type { ApprovalMode, AuthStatus, ChangedFileStat, CliEngineId, EffortLevel, ModelOption, RolePermission } from '@workbench/shared';
 
 export interface AdapterProbeResult {
   engineId: CliEngineId;
@@ -23,12 +23,19 @@ export interface CliRunRequest {
   prompt: string;
   resumeSessionId?: string;
   mcpConfigPath?: string;
+  codexMcp?: {
+    bridgePath: string;
+    env: Record<string, string>;
+    toolTimeoutSec: number;
+  };
   allowedTools?: string[];
+  requestCommandApproval?: (request: { command: string; cwd: string; reason?: string }) => Promise<boolean>;
   imagePaths?: string[];
   timeoutMs: number;
   extraArgs?: string[];
   executableOverride?: string;
   sandboxSupported?: boolean;
+  verifyOnly?: boolean;
   tmpDir: string;
   logFilePath: string;
 }
@@ -52,11 +59,13 @@ export interface CliRunResult {
   costUsd?: number;
   changedFiles: ChangedFileStat[];
   errorMessage?: string;
+  mcpStartupFailed?: boolean;
 }
 
 export interface CliAdapter {
   readonly engineId: CliEngineId;
   probe(executableOverride?: string): Promise<AdapterProbeResult>;
+  listModels?(executableOverride?: string): Promise<ModelOption[]>;
   run(
     req: CliRunRequest,
     emit: (ev: NormalizedEvent) => void,

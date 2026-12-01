@@ -8,12 +8,13 @@ import type {
   Session,
   SessionSseEvent,
   SessionStateHydration,
+  TeamHandoff,
   Turn
 } from '@workbench/shared';
 import { create } from 'zustand';
 import { apiFetch, openSseStream } from '../lib/api.js';
 
-export type ActiveNav = 'chat' | 'roles' | 'settings';
+export type ActiveNav = 'chat' | 'roles' | 'settings' | 'projects' | 'preview' | 'automations';
 
 interface WorkbenchState {
   nav: ActiveNav;
@@ -25,6 +26,7 @@ interface WorkbenchState {
   activeSession: Session | null;
   messages: Message[];
   runs: AgentRun[];
+  handoffs: TeamHandoff[];
   runLogs: Record<string, string>;
   activeTurn: Turn | null;
   runningSessions: Record<string, boolean>;
@@ -32,12 +34,14 @@ interface WorkbenchState {
   tokensPerSec: number;
   tokensEstimated: boolean;
   inspectorOpen: boolean;
+  taskDrawerOpen: boolean;
   searchOpen: boolean;
   editingRoleId: string | null;
   diffTarget: { runId: string; filePath: string } | null;
 
   setNav: (nav: ActiveNav) => void;
   setInspectorOpen: (open: boolean) => void;
+  setTaskDrawerOpen: (open: boolean) => void;
   setSearchOpen: (open: boolean) => void;
   setEditingRoleId: (id: string | null) => void;
   setDiffTarget: (target: { runId: string; filePath: string } | null) => void;
@@ -55,6 +59,7 @@ interface WorkbenchState {
 
 let sessionSse: EventSource | null = null;
 let globalSse: EventSource | null = null;
+let sessionSelection = 0;
 
 export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   nav: 'chat',
@@ -66,6 +71,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   activeSession: null,
   messages: [],
   runs: [],
+  handoffs: [],
   runLogs: {},
   activeTurn: null,
   runningSessions: {},
@@ -73,12 +79,14 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   tokensPerSec: 0,
   tokensEstimated: false,
   inspectorOpen: true,
+  taskDrawerOpen: true,
   searchOpen: false,
   editingRoleId: null,
   diffTarget: null,
 
   setNav: (nav) => set({ nav }),
   setInspectorOpen: (inspectorOpen) => set({ inspectorOpen }),
+  setTaskDrawerOpen: (taskDrawerOpen) => set({ taskDrawerOpen }),
   setSearchOpen: (searchOpen) => set({ searchOpen }),
   setEditingRoleId: (editingRoleId) => set({ editingRoleId }),
   setDiffTarget: (diffTarget) => set({ diffTarget }),
@@ -98,14 +106,19 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     });
 
     if (!globalSse) {
-      globalSse = await openSseStream('/api/events/global');
-      const onGlobal = (e: MessageEvent) => {
-        try {
-          get().handleGlobalEvent(JSON.parse(e.data));
-        } catch { /* ignore */ }
-      };
-      globalSse.addEventListener('session.updated', onGlobal);
-      globalSse.addEventListener('turn.status', onGlobal);
+      const stream = await openSseStream('/api/events/global');
+      if (globalSse) {
+        stream.close();
+      } else {
+        globalSse = stream;
+        const onGlobal = (e: MessageEvent) => {
+          try {
+            get().handleGlobalEvent(JSON.parse(e.data));
+          } catch { /* ignore */ }
+        };
+        globalSse.addEventListener('session.updated', onGlobal);
+        globalSse.addEventListener('turn.status', onGlobal);
+      }
     }
 
     if (sessRes.sessions.length > 0) {
@@ -119,31 +132,39 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   },
 
   selectSession: async (id) => {
+    const selection = ++sessionSelection;
     if (sessionSse) {
       sessionSse.close();
       sessionSse = null;
     }
     const state = await apiFetch<SessionStateHydration>(`/api/sessions/${id}/state`);
+    if (selection !== sessionSelection) return;
     set({
       nav: 'chat',
       activeSessionId: id,
       activeSession: state.session,
       messages: state.messages,
       runs: state.runs,
+      handoffs: state.handoffs || [],
       activeTurn: state.activeTurn,
       tokensPerSec: 0
     });
 
     const es = await openSseStream(`/api/sessions/${id}/events`);
+    if (selection !== sessionSelection) {
+      es.close();
+      return;
+    }
     sessionSse = es;
     const types = [
       'turn.started', 'turn.completed', 'turn.failed', 'turn.cancelled',
-      'run.started', 'run.status', 'run.completed', 'run.failed', 'run.cancelled',
+      'run.started', 'run.status', 'run.completed', 'run.failed', 'run.cancelled', 'run.worktree.updated',
       'message.created', 'message.delta', 'run.log.delta', 'run.result.delta',
-      'metrics.usage', 'permission.denied'
+      'metrics.usage', 'permission.denied', 'handoff.created', 'handoff.updated'
     ];
     for (const t of types) {
       es.addEventListener(t, (e: MessageEvent) => {
+        if (selection !== sessionSelection) return;
         try {
           get().handleSessionEvent(JSON.parse(e.data));
         } catch { /* ignore */ }
@@ -276,6 +297,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       case 'run.completed':
       case 'run.failed':
       case 'run.cancelled':
+      case 'run.worktree.updated':
         set((s) => ({
           runs: s.runs.map((r) => (r.id === ev.run.id ? ev.run : r))
         }));
@@ -287,6 +309,16 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
           activeSession: s.activeSession
             ? { ...s.activeSession, contextUsedTokens: ev.contextUsedTokens, contextLimitTokens: ev.contextLimitTokens }
             : null
+        }));
+        break;
+      case 'handoff.created':
+        set((s) => ({
+          handoffs: [...s.handoffs.filter((h) => h.id !== ev.handoff.id), ev.handoff].sort((a, b) => a.sequence - b.sequence)
+        }));
+        break;
+      case 'handoff.updated':
+        set((s) => ({
+          handoffs: s.handoffs.map((h) => (h.id === ev.handoff.id ? ev.handoff : h))
         }));
         break;
     }

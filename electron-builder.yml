@@ -1,0 +1,20 @@
+appId: com.agentworkbench.desktop
+productName: Agent Workbench
+npmRebuild: false
+compression: store
+directories:
+  output: release
+files:
+  - desktop/main.cjs
+  - package.json
+extraResources:
+  - from: .desktop-stage
+    to: backend
+win:
+  signAndEditExecutable: false
+  target:
+    - target: portable
+      arch:
+        - x64
+portable:
+  artifactName: Agent-Workbench-${version}-win-${arch}.exe

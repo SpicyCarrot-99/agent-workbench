@@ -1,7 +1,28 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import type { ModelOption } from '@workbench/shared';
 import type { AdapterProbeResult, CliAdapter, CliRunRequest, CliRunResult, NormalizedEvent } from './types.js';
 import { captureGitStatusMap, collectChangedFiles, killProcessTree, resolveWindowsCli, runQuickCommand, spawnLineProcess } from './win-proc.js';
+
+export function parseAgyModelsOutput(stdout: string, now = new Date().toISOString()): ModelOption[] {
+  const models: ModelOption[] = [];
+  for (const raw of stdout.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line || !line.includes('\t')) continue;
+    const [id, ...rest] = line.split('\t');
+    const cleanId = id.trim();
+    const label = rest.join('\t').trim() || cleanId;
+    if (!cleanId) continue;
+    models.push({
+      id: cleanId,
+      label,
+      contextLimitTokens: cleanId.startsWith('claude-') ? 200000 : 750000,
+      source: 'cli',
+      updatedAt: now
+    });
+  }
+  return models;
+}
 
 export class AgyAdapter implements CliAdapter {
   readonly engineId = 'agy' as const;
@@ -22,6 +43,14 @@ export class AgyAdapter implements CliAdapter {
     };
   }
 
+  async listModels(executableOverride?: string): Promise<ModelOption[]> {
+    const bin = resolveWindowsCli('agy', executableOverride);
+    if (!bin) throw new Error('Antigravity CLI (agy) 未安装');
+    const res = await runQuickCommand(bin.command, [...bin.prefixArgs, 'models'], undefined, 8000);
+    if (res.code !== 0) throw new Error(res.stderr.trim() || `agy models 失败 (${res.code})`);
+    return parseAgyModelsOutput(res.stdout);
+  }
+
   async run(req: CliRunRequest, emit: (ev: NormalizedEvent) => void, abortSignal: AbortSignal): Promise<CliRunResult> {
     const bin = resolveWindowsCli('agy', req.executableOverride);
     if (!bin) {
@@ -39,9 +68,9 @@ export class AgyAdapter implements CliAdapter {
     const args: string[] = [
       ...bin.prefixArgs,
       '--output-format', 'stream-json',
-      '--print-timeout', `${Math.max(10, Math.ceil(req.timeoutMs / 1000))}s`,
-      '--model', req.model
+      '--print-timeout', `${Math.max(10, Math.ceil(req.timeoutMs / 1000))}s`
     ];
+    if (req.model && req.model !== 'auto') args.push('--model', req.model);
     if (req.effort) args.push('--effort', req.effort);
     if (req.resumeSessionId) args.push('-r', req.resumeSessionId);
 
@@ -62,7 +91,7 @@ export class AgyAdapter implements CliAdapter {
     }
 
     args.push(`--print=${promptArg}`);
-    if (req.extraArgs?.length) args.push(...req.extraArgs);
+    if (req.permission === 'readwrite' && req.extraArgs?.length) args.push(...req.extraArgs);
 
     const gitBefore = req.permission === 'readwrite' ? await captureGitStatusMap(req.cwd) : new Map();
     let finalText = '';

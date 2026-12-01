@@ -1,5 +1,7 @@
 node_modules/
 dist/
+/.desktop-stage/
+/release/
 data/
 *.tsbuildinfo
 .DS_Store

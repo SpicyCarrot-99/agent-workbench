@@ -78,7 +78,10 @@ export function parseDelegateJson(raw: string): DelegatePayload | null {
       .map((t: any) => ({
         role: t.role.trim(),
         instruction: t.instruction.trim(),
-        files: Array.isArray(t.files) ? t.files.map(String) : undefined
+        files: Array.isArray(t.files) ? t.files.map(String) : undefined,
+        fromRole: typeof (t.from_role ?? t.fromRole) === 'string' ? String(t.from_role ?? t.fromRole).trim() : undefined,
+        sourceRunId: typeof (t.source_run_id ?? t.sourceRunId) === 'string' ? String(t.source_run_id ?? t.sourceRunId).trim() : undefined,
+        handoffSummary: typeof (t.handoff_summary ?? t.handoffSummary) === 'string' ? String(t.handoff_summary ?? t.handoffSummary).trim() : undefined
       }));
     if (tasks.length === 0) return null;
     return { mode, tasks };

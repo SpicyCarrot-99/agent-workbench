@@ -1,9 +1,12 @@
-import type { AgentRun, ChangedFileStat, CliEngineId, RunStatus, SessionStatus, TurnStatus } from './models.js';
+import type { AgentRun, ChangedFileStat, CliEngineId, RunStatus, SessionStatus, TeamHandoff, TurnStatus } from './models.js';
 
 export interface DelegateTaskItem {
   role: string;
   instruction: string;
   files?: string[];
+  fromRole?: string;
+  sourceRunId?: string;
+  handoffSummary?: string;
 }
 
 export interface DelegatePayload {
@@ -17,6 +20,8 @@ export interface DelegateResultEnvelope {
   status: RunStatus;
   summary: string;
   changedFiles: ChangedFileStat[];
+  pendingWorktree?: boolean;
+  limitReached?: boolean;
   logFilePath: string;
   errorMessage?: string;
 }
@@ -52,7 +57,7 @@ export type SessionSseEvent =
       liveActivity?: string;
     }
   | {
-      type: 'run.completed' | 'run.failed' | 'run.cancelled';
+      type: 'run.completed' | 'run.failed' | 'run.cancelled' | 'run.worktree.updated';
       sessionId: string;
       turnId: string;
       run: AgentRun;
@@ -105,6 +110,12 @@ export type SessionSseEvent =
       runId: string;
       cliEngine: CliEngineId;
       detail: string;
+    }
+  | {
+      type: 'handoff.created' | 'handoff.updated';
+      sessionId: string;
+      turnId: string;
+      handoff: TeamHandoff;
     };
 
 export type GlobalSseEvent =

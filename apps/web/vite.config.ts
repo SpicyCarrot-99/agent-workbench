@@ -18,6 +18,7 @@ export default defineConfig({
     tailwindcss(),
     {
       name: 'inject-workbench-token',
+      apply: 'serve',
       transformIndexHtml(html) {
         const token = readWorkbenchToken();
         return html.replace('__WORKBENCH_TOKEN__', token);

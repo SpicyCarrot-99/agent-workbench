@@ -85,7 +85,7 @@ export function createBuiltinRoles(now = new Date().toISOString()): Role[] {
       systemPrompt:
         '你是资深后端架构师。负责服务端接口、数据库建模、并发安全、性能优化与复杂 Bug 修复，代码需健壮且有清晰边界处理。',
       cliEngine: 'codex',
-      model: 'gpt-5.4',
+      model: 'auto',
       effort: 'medium',
       isBuiltin: true,
       sortOrder: 4,
@@ -102,7 +102,7 @@ export function createBuiltinRoles(now = new Date().toISOString()): Role[] {
       systemPrompt:
         '你是冷静克制的代码与方案审查官（只读）。重点拦截安全漏洞、数据损坏、并发竞争、边界崩溃等 P0/P1 硬伤，不吹毛求疵，按严重级别给出最小修复建议。',
       cliEngine: 'codex',
-      model: 'gpt-5.4',
+      model: 'auto',
       effort: 'medium',
       isBuiltin: true,
       sortOrder: 5,
@@ -153,7 +153,7 @@ export function createBuiltinRoles(now = new Date().toISOString()): Role[] {
       systemPrompt:
         '你是严谨的技术调研员（只读）。负责检索代码库、读取文档与配置，所有结论必须附带准确路径或依据，未查到的直说不知道。',
       cliEngine: 'codex',
-      model: 'gpt-5.4',
+      model: 'auto',
       effort: 'medium',
       isBuiltin: true,
       sortOrder: 8,
@@ -170,7 +170,7 @@ export function createBuiltinRoles(now = new Date().toISOString()): Role[] {
       systemPrompt:
         '你是苛刻的事实核查员（只读）。逐项核对代码路径、参数名、数字计算与逻辑一致性，只输出有明确证据支持的差异项。',
       cliEngine: 'codex',
-      model: 'gpt-5.4',
+      model: 'auto',
       effort: 'low',
       isBuiltin: true,
       sortOrder: 9,
@@ -190,8 +190,11 @@ export function createDefaultAdapters(): CLIAdapterConfig[] {
       invocationType: 'native_exe',
       defaultModel: 'claude-opus-5-5',
       availableModels: [
-        { id: 'claude-opus-5-5', label: 'Opus 5.5', contextLimitTokens: 200000 },
-        { id: 'claude-sonnet-5-5', label: 'Sonnet 5.5', contextLimitTokens: 200000 }
+        { id: 'auto', label: '自动（CLI 默认）', contextLimitTokens: 200000, source: 'preset' },
+        { id: 'opus', label: 'Opus (alias)', contextLimitTokens: 200000, source: 'preset' },
+        { id: 'sonnet', label: 'Sonnet (alias)', contextLimitTokens: 200000, source: 'preset' },
+        { id: 'claude-opus-5-5', label: 'Opus 5.5', contextLimitTokens: 200000, source: 'preset' },
+        { id: 'claude-sonnet-5-5', label: 'Sonnet 5.5', contextLimitTokens: 200000, source: 'preset' }
       ],
       extraArgs: [],
       timeoutMs: 600000,
@@ -203,10 +206,11 @@ export function createDefaultAdapters(): CLIAdapterConfig[] {
       enabled: true,
       executablePath: '',
       invocationType: 'node_script',
-      defaultModel: 'gpt-5.4',
+      defaultModel: 'auto',
       availableModels: [
-        { id: 'gpt-5.4', label: 'GPT-5.4', contextLimitTokens: 200000 },
-        { id: 'o3', label: 'o3', contextLimitTokens: 200000 }
+        { id: 'auto', label: '自动（Codex CLI 默认）', contextLimitTokens: 200000, source: 'preset' },
+        { id: 'gpt-5.4', label: 'GPT-5.4', contextLimitTokens: 200000, source: 'preset' },
+        { id: 'o3', label: 'o3', contextLimitTokens: 200000, source: 'preset' }
       ],
       extraArgs: [],
       timeoutMs: 600000,
@@ -220,10 +224,11 @@ export function createDefaultAdapters(): CLIAdapterConfig[] {
       invocationType: 'native_exe',
       defaultModel: 'gemini-4-neon-high',
       availableModels: [
-        { id: 'gemini-4-neon-high', label: 'Gemini 4 Neon (High)', contextLimitTokens: 750000 },
-        { id: 'gemini-4-neon-medium', label: 'Gemini 4 Neon (Medium)', contextLimitTokens: 750000 },
-        { id: 'gemini-4-carbon-high', label: 'Gemini 4 Carbon (High)', contextLimitTokens: 750000 },
-        { id: 'claude-opus-5-5-medium', label: 'Claude Opus 5.5 (Medium)', contextLimitTokens: 200000 }
+        { id: 'auto', label: '自动（CLI 默认）', contextLimitTokens: 750000, source: 'preset' },
+        { id: 'gemini-4-neon-high', label: 'Gemini 4 Neon (High)', contextLimitTokens: 750000, source: 'preset' },
+        { id: 'gemini-4-neon-medium', label: 'Gemini 4 Neon (Medium)', contextLimitTokens: 750000, source: 'preset' },
+        { id: 'gemini-4-carbon-high', label: 'Gemini 4 Carbon (High)', contextLimitTokens: 750000, source: 'preset' },
+        { id: 'claude-opus-5-5-medium', label: 'Claude Opus 5.5 (Medium)', contextLimitTokens: 200000, source: 'preset' }
       ],
       extraArgs: [],
       timeoutMs: 600000,
@@ -238,8 +243,9 @@ export function createDefaultAdapters(): CLIAdapterConfig[] {
       invocationType: 'node_script',
       defaultModel: 'gemini-2.5-pro',
       availableModels: [
-        { id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro', contextLimitTokens: 1000000 },
-        { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash', contextLimitTokens: 1000000 }
+        { id: 'auto', label: '自动（CLI 默认）', contextLimitTokens: 1048576, source: 'preset' },
+        { id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro', contextLimitTokens: 1048576, source: 'preset' },
+        { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash', contextLimitTokens: 1048576, source: 'preset' }
       ],
       extraArgs: [],
       timeoutMs: 600000,

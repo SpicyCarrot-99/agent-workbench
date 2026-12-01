@@ -1,90 +1,134 @@
 import React, { useEffect, useState } from 'react';
-import { Copy, Plus, RotateCcw, Trash2, X } from 'lucide-react';
+import { ChevronRight, Copy, Plus, RotateCcw, Trash2, X } from 'lucide-react';
 import { AVATAR_PRESETS, type CliEngineId, type Role } from '@workbench/shared';
 import { apiFetch } from '../../lib/api.js';
 import { useWorkbenchStore } from '../../stores/workbenchStore.js';
+import { ModelSelector } from '../ModelSelector.js';
 import { RoleAvatarSvg } from '../RoleAvatarSvg.js';
 
-export const RolesView: React.FC = () => {
-  const { roles, editingRoleId, setEditingRoleId } = useWorkbenchStore();
+const engines: Record<CliEngineId, string> = {
+  claude: 'Claude Code', codex: 'Codex', agy: 'Antigravity', gemini: 'Gemini CLI', mock: 'Mock'
+};
 
-  const handleReset = async () => {
-    const res = await apiFetch<{ roles: Role[] }>('/api/roles/reset', { method: 'POST', body: '{}' });
-    useWorkbenchStore.setState({ roles: res.roles });
-  };
+export const RolesView: React.FC = () => {
+  const { roles, setEditingRoleId } = useWorkbenchStore();
+  const [filter, setFilter] = useState<'all' | Role['permission']>('all');
+  const [query, setQuery] = useState('');
+  const [error, setError] = useState('');
+  const search = query.trim().toLowerCase();
+  const visible = roles.filter((role) => (filter === 'all' || role.permission === filter) &&
+    (!search || [role.name, role.summary, role.model, engines[role.cliEngine]].some((value) => value.toLowerCase().includes(search))));
+
+  async function handleReset() {
+    try {
+      const res = await apiFetch<{ roles: Role[] }>('/api/roles/reset', { method: 'POST', body: '{}' });
+      useWorkbenchStore.setState({ roles: res.roles });
+      setError('');
+    } catch (err) { setError(err instanceof Error ? err.message : String(err)); }
+  }
 
   return (
-    <div className="flex h-full flex-1 flex-col overflow-hidden bg-white">
-      <header className="flex items-center justify-between border-b border-zinc-100 px-6 py-4">
-        <div className="flex items-center gap-3">
-          <h1 className="text-base font-semibold text-zinc-900">职位</h1>
-          <span className="text-xs text-zinc-400">{roles.length} 位</span>
-        </div>
-        <div className="flex items-center gap-2">
-          <button
-            onClick={() => void handleReset()}
-            className="flex items-center gap-1.5 rounded-lg border border-zinc-200 px-3 py-1.5 text-xs text-zinc-600 hover:bg-zinc-50"
-          >
-            <RotateCcw className="h-3.5 w-3.5" />
-            <span>恢复默认</span>
-          </button>
+    <main className="min-w-0 flex-1 overflow-y-auto bg-[#FCFBF9] px-4 py-7 sm:px-8">
+      <div className="mx-auto max-w-5xl">
+        <header className="mb-6 flex flex-wrap items-end justify-between gap-4">
+          <div>
+            <h1 className="text-2xl font-semibold tracking-tight text-[#1C1917] sm:text-3xl">职位团队</h1>
+            <p className="mt-1 text-sm text-[#57534E]">共 {roles.length} 个可调度职位，支持在指令中通过 @ 调用</p>
+          </div>
           <button
             onClick={() => setEditingRoleId('__new__')}
-            className="flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-xs font-medium text-zinc-800 shadow-2xs hover:bg-zinc-50"
+            className="flex items-center gap-2 rounded-xl bg-[#2563EB] px-4 py-2 text-sm font-medium text-white shadow-xs transition hover:bg-[#1D4ED8]"
           >
-            <Plus className="h-3.5 w-3.5" />
-            <span>新建职位</span>
+            <Plus className="h-4 w-4" />
+            新建职位
           </button>
+        </header>
+
+        <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
+          <div className="inline-flex rounded-xl border border-[#E7E5E0] bg-[#F4F3EF] p-1">
+            {([['all', '全部'], ['readonly', '只读'], ['readwrite', '可写']] as const).map(([value, label]) => (
+              <button
+                key={value}
+                aria-pressed={filter === value}
+                onClick={() => setFilter(value)}
+                className="rounded-lg px-3 py-1 text-xs text-[#57534E] transition hover:text-[#1C1917] aria-pressed:bg-white aria-pressed:font-semibold aria-pressed:text-[#1C1917] aria-pressed:shadow-2xs"
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          <input
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder="搜索职位、职责或模型..."
+            aria-label="搜索职位或模型"
+            className="min-w-44 flex-1 rounded-xl border border-[#E7E5E0] bg-white px-3 py-1.5 text-sm text-[#1C1917] outline-none transition placeholder:text-[#A8A29E] focus:border-[#2563EB] sm:max-w-64"
+          />
         </div>
-      </header>
 
-      <div className="flex-1 overflow-y-auto p-6">
-        <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
-          {roles.map((role) => (
-            <div
-              key={role.id}
-              onClick={() => setEditingRoleId(role.id)}
-              className="group relative flex cursor-pointer flex-col items-center pt-5 transition-transform hover:-translate-y-0.5"
-            >
-              {/* Top Lanyard & Clip */}
-              <div className="absolute top-0 left-1/2 flex -translate-x-1/2 flex-col items-center">
-                <div className="h-4 w-2.5 rounded-t-xs" style={{ backgroundColor: role.themeColor }} />
-                <div className="h-2.5 w-4 rounded-xs border border-zinc-300 bg-zinc-200 shadow-2xs" />
-              </div>
+        {error && <p role="alert" className="mb-3 rounded-xl border border-[#FECDD3] bg-[#FFF1F2] p-3 text-sm text-[#BE123C]">{error}</p>}
 
-              {/* Badge Card */}
-              <div className="flex w-full flex-col overflow-hidden rounded-2xl border border-zinc-200/90 bg-white shadow-xs transition-shadow group-hover:shadow-md">
-                <div className="flex flex-1 flex-col items-center px-4 pt-6 pb-4 text-center">
-                  <RoleAvatarSvg avatar={role.avatar} size={76} />
-                  <div className="mt-3.5 flex items-center gap-1.5">
-                    <span className="text-sm font-semibold text-zinc-900">{role.name}</span>
-                    {role.permission === 'readonly' && (
-                      <span className="rounded bg-zinc-100 px-1.5 py-0.5 text-[10px] font-medium text-zinc-500">
-                        只读
-                      </span>
-                    )}
-                  </div>
-                  <p className="mt-1.5 line-clamp-3 min-h-[3.2em] text-left text-[11px] leading-relaxed text-zinc-500">
-                    {role.summary}
-                  </p>
-                </div>
-
-                {/* Theme Divider & Footer */}
-                <div className="h-[2px] w-full" style={{ backgroundColor: role.themeColor }} />
+        {visible.length === 0 ? (
+          <div className="rounded-2xl border border-[#E7E5E0] bg-white p-8 text-center text-sm text-[#57534E]">
+            没有符合条件的职位。
+          </div>
+        ) : (
+          <section aria-label="职位清单" className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+            {visible.map((role) => (
+              <button
+                key={role.id}
+                onClick={() => setEditingRoleId(role.id)}
+                aria-label={'编辑 ' + role.name}
+                className="group relative flex flex-col overflow-hidden rounded-2xl border border-[#E7E5E0] bg-white p-4 text-left transition hover:border-[#D6D3CC] hover:shadow-[0_4px_14px_rgba(28,25,23,0.05)]"
+              >
                 <div
-                  className="px-3 py-2 text-center text-[11px] font-medium text-zinc-600"
-                  style={{ backgroundColor: `${role.themeColor}14` }}
-                >
-                  {role.model} · {role.cliEngine === 'claude' ? 'Claude Code' : role.cliEngine === 'codex' ? 'Codex' : role.cliEngine === 'agy' ? 'Antigravity' : role.cliEngine === 'gemini' ? 'Gemini CLI' : 'Mock'}
+                  className="absolute inset-x-0 top-0 h-[3px]"
+                  style={{ backgroundColor: role.themeColor || '#2563EB' }}
+                />
+                <div className="flex items-start justify-between gap-2.5 pt-0.5">
+                  <div className="flex min-w-0 items-center gap-3">
+                    <RoleAvatarSvg avatar={role.avatar} themeColor={role.themeColor} size={38} />
+                    <div className="min-w-0">
+                      <span className="block truncate text-sm font-semibold text-[#1C1917]">{role.name}</span>
+                      <span className="mt-0.5 block text-[11px] text-[#78716C]">{engines[role.cliEngine]}</span>
+                    </div>
+                  </div>
+                  <span
+                    className={`shrink-0 rounded-md px-2 py-0.5 text-[11px] font-medium ${
+                      role.permission === 'readonly'
+                        ? 'bg-[#F4F3EF] text-[#57534E]'
+                        : 'bg-[#EFF6FF] text-[#1D4ED8]'
+                    }`}
+                  >
+                    {role.permission === 'readonly' ? '只读' : '可写'}
+                  </span>
                 </div>
-              </div>
-            </div>
-          ))}
-        </div>
-      </div>
 
-      {editingRoleId && <RoleEditorDrawer />}
-    </div>
+                <p className="mt-3 line-clamp-2 min-h-[2.5rem] text-xs leading-relaxed text-[#57534E]" title={role.summary}>
+                  {role.summary || '暂无职责描述'}
+                </p>
+
+                <div className="mt-3.5 flex items-center justify-between border-t border-[#EFECE6] pt-3 text-[11px] text-[#78716C]">
+                  <span className="max-w-[200px] truncate rounded-md border border-[#E7E5E0] bg-[#FAF9F6] px-2 py-0.5 font-mono text-[10.5px] text-[#44403C]">
+                    {role.model === 'auto' ? 'CLI 默认 (auto)' : role.model}
+                  </span>
+                  <ChevronRight className="h-4 w-4 text-[#A8A29E] transition-transform group-hover:translate-x-0.5 group-hover:text-[#1C1917]" />
+                </div>
+              </button>
+            ))}
+          </section>
+        )}
+
+        <button
+          onClick={() => void handleReset()}
+          className="mt-5 flex items-center gap-1.5 rounded-xl border border-transparent px-2.5 py-1.5 text-xs text-[#57534E] transition hover:border-[#E7E5E0] hover:bg-white hover:text-[#1C1917]"
+        >
+          <RotateCcw className="h-3.5 w-3.5" />
+          恢复默认职位
+        </button>
+      </div>
+      <RoleEditorDrawer />
+    </main>
   );
 };
 
@@ -189,7 +233,7 @@ export const RoleEditorDrawer: React.FC = () => {
     <div className="fixed inset-0 z-50 flex justify-end bg-black/20" onClick={() => setEditingRoleId(null)}>
       <div className="flex h-full w-[420px] max-w-full flex-col bg-white shadow-2xl" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between border-b border-zinc-200 px-5 py-3.5">
-          <h2 className="text-sm font-semibold text-zinc-900">{existing ? `编辑工牌 · ${existing.name}` : '新建工牌职位'}</h2>
+          <h2 className="text-sm font-semibold text-zinc-900">{existing ? `编辑职位 · ${existing.name}` : '新建职位'}</h2>
           <button onClick={() => setEditingRoleId(null)} className="rounded p-1 text-zinc-400 hover:bg-zinc-100">
             <X className="h-4 w-4" />
           </button>
@@ -258,20 +302,17 @@ export const RoleEditorDrawer: React.FC = () => {
             </div>
             <div>
               <label className="mb-1 block font-medium text-zinc-600">绑定模型</label>
-              <select
+              <ModelSelector
+                adapter={currentAdapter}
                 value={model}
-                onChange={(e) => setModel(e.target.value)}
-                className="w-full rounded-lg border border-zinc-200 px-2.5 py-1.5 outline-none focus:border-zinc-400"
-              >
-                {(currentAdapter?.availableModels || []).map((m) => (
-                  <option key={m.id} value={m.id}>{m.label}</option>
-                ))}
-              </select>
+                onChange={setModel}
+                allowCustomManage
+              />
             </div>
           </div>
 
           <div>
-            <label className="mb-1 block font-medium text-zinc-600">职责摘要（工牌展示）</label>
+            <label className="mb-1 block font-medium text-zinc-600">职责摘要</label>
             <input
               value={summary}
               onChange={(e) => setSummary(e.target.value)}
@@ -305,8 +346,8 @@ export const RoleEditorDrawer: React.FC = () => {
               </>
             )}
           </div>
-          <button onClick={() => void handleSave()} className="rounded-lg bg-zinc-900 px-4 py-1.5 text-xs font-medium text-white hover:bg-zinc-800">
-            保存工牌
+          <button onClick={() => void handleSave()} className="rounded-xl bg-[#2563EB] px-4 py-1.5 text-xs font-medium text-white hover:bg-[#1D4ED8]">
+            保存职位
           </button>
         </div>
       </div>

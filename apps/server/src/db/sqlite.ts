@@ -94,6 +94,7 @@ export function initDatabase(dbPath: string): WorkbenchDb {
       live_activity TEXT,
       final_summary TEXT NOT NULL DEFAULT '',
       changed_files_json TEXT NOT NULL DEFAULT '[]',
+      worktree_json TEXT,
       log_file_path TEXT NOT NULL,
       input_tokens INTEGER NOT NULL DEFAULT 0,
       output_tokens INTEGER NOT NULL DEFAULT 0,
@@ -136,10 +137,39 @@ export function initDatabase(dbPath: string): WorkbenchDb {
       last_used_at TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS team_handoffs (
+      id TEXT PRIMARY KEY,
+      session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+      turn_id TEXT NOT NULL,
+      round INTEGER NOT NULL DEFAULT 1,
+      sequence INTEGER NOT NULL DEFAULT 1,
+      from_role TEXT NOT NULL,
+      to_role TEXT NOT NULL,
+      source_run_id TEXT,
+      target_run_id TEXT,
+      summary TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+
     CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session_id, created_at);
     CREATE INDEX IF NOT EXISTS idx_runs_session ON agent_runs(session_id, started_at);
     CREATE INDEX IF NOT EXISTS idx_turns_session ON turns(session_id, started_at);
+    CREATE INDEX IF NOT EXISTS idx_handoffs_session ON team_handoffs(session_id, sequence);
   `);
+
+  if (!db.prepare('PRAGMA table_info(agent_runs)').all().some((column) => column.name === 'worktree_json')) {
+    db.exec('ALTER TABLE agent_runs ADD COLUMN worktree_json TEXT');
+  }
+  const adapterCols = new Set(db.prepare('PRAGMA table_info(cli_adapters)').all().map((c: any) => c.name));
+  for (const [col, def] of [
+    ['catalog_source', 'TEXT'],
+    ['catalog_updated_at', 'TEXT'],
+    ['catalog_version', 'TEXT'],
+    ['catalog_error', 'TEXT']
+  ]) {
+    if (!adapterCols.has(col)) db.exec(`ALTER TABLE cli_adapters ADD COLUMN ${col} ${def}`);
+  }
 
   let ftsEnabled = false;
   try {
@@ -200,4 +230,5 @@ function recoverOrphanedTasks(db: DatabaseSync): void {
   const now = new Date().toISOString();
   db.prepare(`UPDATE turns SET status = 'cancelled', finished_at = ? WHERE status = 'running'`).run(now);
   db.prepare(`UPDATE agent_runs SET status = 'cancelled', error_message = '服务重启中断', finished_at = ? WHERE status IN ('running', 'queued')`).run(now);
+  db.prepare(`UPDATE team_handoffs SET status = 'cancelled' WHERE status = 'delivered'`).run();
 }
