@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -12,7 +13,7 @@ import { CodexAdapter } from './adapters/codex.js';
 import { GeminiAdapter } from './adapters/gemini.js';
 import { MockAdapter } from './adapters/mock.js';
 import type { CliAdapter } from './adapters/types.js';
-import { getGitBranch, readGitDiffForFile, runQuickCommand } from './adapters/win-proc.js';
+import { getGitBranch, readGitDiffForFile, resolveWindowsCli, runQuickCommand } from './adapters/win-proc.js';
 import { mergeAdapterModels, WorkbenchRepo } from './db/repo.js';
 import { initDatabase } from './db/sqlite.js';
 import { SecurityManager } from './middleware/security.js';
@@ -284,45 +285,136 @@ export function createWorkbenchApp(options?: {
     );
     return c.json({ adapters: results });
   });
-  app.post('/api/adapters/:engineId/models/refresh', async (c) => {
-    const engineId = c.req.param('engineId') as CliEngineId;
+  const refreshAdapterCatalog = async (engineId: CliEngineId, resetPath = false) => {
     const cfg = repo.getAdapter(engineId);
     const impl = adapters[engineId];
-    if (!cfg || !impl) return c.json({ error: 'Adapter not found' }, 404);
-    const probe = await impl.probe(cfg.executablePath || undefined);
-    if (!impl.listModels) {
-      const updated = repo.updateAdapter(engineId, {
-        executablePath: probe.executablePath || cfg.executablePath,
+    if (!cfg || !impl) return null;
+    const probe = await impl.probe(resetPath ? undefined : (cfg.executablePath || undefined));
+    const resolvedPath = probe.executablePath || (resetPath ? '' : cfg.executablePath);
+    if (!impl.listModels || probe.authStatus === 'missing') {
+      return repo.updateAdapter(engineId, {
+        executablePath: resolvedPath,
+        invocationType: probe.invocationType,
         detectedVersion: probe.detectedVersion,
         authStatus: probe.authStatus,
+        sandboxSupported: probe.sandboxSupported,
+        lastHealthCheckAt: new Date().toISOString(),
         catalogSource: cfg.availableModels.some((m) => m.source === 'custom') ? 'mixed' : 'preset',
         catalogUpdatedAt: new Date().toISOString(),
         catalogVersion: probe.detectedVersion,
         catalogError: undefined
       });
-      return c.json({ adapter: updated });
     }
     try {
-      const discovered = await impl.listModels(probe.executablePath || cfg.executablePath || undefined);
+      const discovered = await impl.listModels(resolvedPath || undefined);
       const merged = mergeAdapterModels(cfg.availableModels, discovered, engineId);
       const hasCustom = merged.some((m) => m.source === 'custom');
-      const updated = repo.updateAdapter(engineId, {
-        executablePath: probe.executablePath || cfg.executablePath,
+      return repo.updateAdapter(engineId, {
+        executablePath: resolvedPath,
+        invocationType: probe.invocationType,
         detectedVersion: probe.detectedVersion,
         authStatus: probe.authStatus,
+        sandboxSupported: probe.sandboxSupported,
+        lastHealthCheckAt: new Date().toISOString(),
         availableModels: merged,
         catalogSource: hasCustom ? 'mixed' : 'cli',
         catalogUpdatedAt: new Date().toISOString(),
         catalogVersion: probe.detectedVersion,
         catalogError: undefined
       });
-      return c.json({ adapter: updated });
     } catch (err) {
-      const updated = repo.updateAdapter(engineId, {
+      return repo.updateAdapter(engineId, {
+        executablePath: resolvedPath,
+        invocationType: probe.invocationType,
+        detectedVersion: probe.detectedVersion,
+        authStatus: probe.authStatus,
+        sandboxSupported: probe.sandboxSupported,
+        lastHealthCheckAt: new Date().toISOString(),
         catalogError: err instanceof Error ? err.message : String(err)
       });
-      return c.json({ adapter: updated });
     }
+  };
+
+  const launchTerminalTask = (title: string, command: string, args: string[]) => {
+    const child = spawn('cmd.exe', ['/c', 'start', title, command, ...args], {
+      detached: true,
+      stdio: 'ignore',
+      shell: false
+    });
+    child.unref();
+  };
+
+  app.post('/api/adapters/connect-all', async (c) => {
+    const configs = repo.listAdapters();
+    const results = await Promise.all(
+      configs.map((cfg) => (cfg.engineId === 'mock' ? Promise.resolve(cfg) : refreshAdapterCatalog(cfg.engineId, false)))
+    );
+    return c.json({ adapters: results.filter(Boolean) });
+  });
+
+  app.post('/api/adapters/:engineId/connect', async (c) => {
+    const engineId = c.req.param('engineId') as CliEngineId;
+    const cfg = repo.getAdapter(engineId);
+    const impl = adapters[engineId];
+    if (!cfg || !impl) return c.json({ error: 'Adapter not found' }, 404);
+    const body = await c.req.json().catch(() => ({} as Record<string, unknown>));
+    const action = body.action === 'login' || body.action === 'install' ? body.action : 'auto';
+    const resetPath = Boolean(body.resetPath);
+
+    if (action === 'install') {
+      const npmPackages: Partial<Record<CliEngineId, string>> = {
+        claude: '@anthropic-ai/claude-code',
+        codex: '@openai/codex',
+        gemini: '@google/gemini-cli'
+      };
+      const pkg = npmPackages[engineId];
+      if (!pkg) {
+        return c.json({ ok: false, message: '该引擎需通过官方桌面端安装（如 Antigravity）' }, 400);
+      }
+      launchTerminalTask(`安装 ${cfg.displayName}`, 'npm.cmd', ['install', '-g', pkg]);
+      return c.json({
+        ok: true,
+        launched: true,
+        message: `已打开安装窗口（npm install -g ${pkg}），完成后请点击「重新扫描」`,
+        adapter: cfg
+      });
+    }
+
+    if (action === 'login') {
+      const bin = resolveWindowsCli(engineId, cfg.executablePath || undefined);
+      if (!bin) {
+        return c.json({ ok: false, message: `未检测到 ${cfg.displayName} 可执行文件，请先安装或点击重新扫描` }, 400);
+      }
+      const loginArgsMap: Partial<Record<CliEngineId, string[]>> = {
+        claude: ['auth', 'login'],
+        codex: ['login'],
+        gemini: [],
+        agy: []
+      };
+      const extraArgs = loginArgsMap[engineId] || [];
+      launchTerminalTask(`连接登录 ${cfg.displayName}`, bin.command, [...bin.prefixArgs, ...extraArgs]);
+      return c.json({
+        ok: true,
+        launched: true,
+        message: `已打开 ${cfg.displayName} 官方登录窗口，完成授权后请点击「刷新状态」`,
+        adapter: cfg
+      });
+    }
+
+    const updated = await refreshAdapterCatalog(engineId, resetPath);
+    if (!updated) return c.json({ error: 'Adapter not found' }, 404);
+    return c.json({
+      ok: updated.authStatus === 'ready',
+      status: updated.authStatus,
+      adapter: updated
+    });
+  });
+
+  app.post('/api/adapters/:engineId/models/refresh', async (c) => {
+    const engineId = c.req.param('engineId') as CliEngineId;
+    const updated = await refreshAdapterCatalog(engineId, false);
+    if (!updated) return c.json({ error: 'Adapter not found' }, 404);
+    return c.json({ adapter: updated });
   });
   app.post('/api/adapters/:engineId/models/custom', async (c) => {
     const engineId = c.req.param('engineId') as CliEngineId;
